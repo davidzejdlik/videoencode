@@ -6,7 +6,6 @@ import hashlib
 import json
 import math
 import os
-import queue
 import shutil
 import subprocess
 import threading
@@ -44,64 +43,138 @@ def read_exact(stream: BinaryIO, n: int) -> bytes:
     return b"".join(chunks)
 
 
-def _pipe_writer(
+def _write_pipe_all(pipe: BinaryIO, data: bytes | bytearray | memoryview) -> None:
+    mv = memoryview(data)
+    total = len(mv)
+    written = 0
+    while written < total:
+        n = pipe.write(mv[written:])
+        if n is None or n == 0:
+            raise BrokenPipeError("Pipe write returned 0 bytes")
+        written += n
+
+
+def _audio_stream_worker(
     fd: int,
-    q: queue.Queue[bytes | None],
+    in_path: Path,
+    file_size: int,
+    v_frame_bytes: int,
+    a_frame_bytes: int,
+    header_len: int,
+    total_frames: int,
     errors: list[BaseException],
     abort_event: threading.Event,
+    state: dict[str, int],
+    state_lock: threading.Lock,
 ) -> None:
+    first_v_payload_cap = v_frame_bytes - header_len
+    frame_cap = a_frame_bytes + v_frame_bytes
+    frame0_cap = a_frame_bytes + first_v_payload_cap
+    audio_payload = 0
     try:
-        with os.fdopen(fd, "wb", buffering=0) as pipe:
-            while True:
-                item = q.get()
-                if item is None:
+        with os.fdopen(fd, "wb", buffering=0) as pipe, open(in_path, "rb") as src:
+            for frame_idx in range(total_frames):
+                if abort_event.is_set():
                     break
-                mv = memoryview(item)
-                total = len(mv)
-                written = 0
-                while written < total:
-                    n = pipe.write(mv[written:])
-                    if n is None or n == 0:
-                        raise BrokenPipeError("Pipe write returned 0 bytes")
-                    written += n
+                offset = 0 if frame_idx == 0 else frame0_cap + (frame_idx - 1) * frame_cap
+                if offset < file_size:
+                    src.seek(offset)
+                    chunk = read_exact(src, min(a_frame_bytes, file_size - offset))
+                else:
+                    chunk = b""
+                if chunk:
+                    audio_payload += len(chunk)
+                    with state_lock:
+                        state["bytes_done"] += len(chunk)
+                _write_pipe_all(pipe, _zero_pad(chunk, a_frame_bytes))
+        with state_lock:
+            state["audio_payload_bytes"] = audio_payload
     except BaseException as exc:
         errors.append(exc)
         abort_event.set()
-        # Drain queue so producer never deadlocks waiting on a full queue.
-        while True:
-            try:
-                item = q.get_nowait()
-                if item is None:
-                    break
-            except queue.Empty:
-                break
 
 
-def _enqueue_frame(
-    q: queue.Queue[bytes | None],
-    item: bytes,
+def _video_stream_worker(
+    fd: int,
+    in_path: Path,
+    file_size: int,
+    header: bytes,
+    v_frame_bytes: int,
+    a_frame_bytes: int,
+    total_frames: int,
+    errors: list[BaseException],
     abort_event: threading.Event,
+    state: dict[str, int],
+    state_lock: threading.Lock,
+    progress_cb: Callable[[dict[str, Any]], None] | None,
+    t0: float,
 ) -> None:
-    while True:
-        if abort_event.is_set():
-            raise BrokenPipeError("FFmpeg pipe writer aborted")
-        try:
-            q.put(item, timeout=0.1)
-            return
-        except queue.Full:
-            continue
+    header_len = len(header)
+    first_v_payload_cap = v_frame_bytes - header_len
+    frame_cap = a_frame_bytes + v_frame_bytes
+    frame0_cap = a_frame_bytes + first_v_payload_cap
+    video_payload = 0
+    t_enc_start = time.perf_counter()
+    last_emit = 0.0
+    try:
+        with os.fdopen(fd, "wb", buffering=0) as pipe, open(in_path, "rb") as src:
+            for frame_idx in range(total_frames):
+                if abort_event.is_set():
+                    break
+                if frame_idx == 0:
+                    offset = a_frame_bytes
+                    if offset < file_size:
+                        src.seek(offset)
+                        chunk = read_exact(src, min(first_v_payload_cap, file_size - offset))
+                    else:
+                        chunk = b""
+                    frame_bytes = header + _zero_pad(chunk, first_v_payload_cap)
+                else:
+                    offset = frame0_cap + (frame_idx - 1) * frame_cap + a_frame_bytes
+                    if offset < file_size:
+                        src.seek(offset)
+                        chunk = read_exact(src, min(v_frame_bytes, file_size - offset))
+                    else:
+                        chunk = b""
+                    frame_bytes = _zero_pad(chunk, v_frame_bytes)
 
+                if chunk:
+                    video_payload += len(chunk)
+                    with state_lock:
+                        state["bytes_done"] += len(chunk)
 
-def _signal_writer_stop(
-    q: queue.Queue[bytes | None],
-    thread: threading.Thread,
-) -> None:
-    while thread.is_alive():
-        try:
-            q.put(None, timeout=0.1)
-            return
-        except queue.Full:
-            continue
+                _write_pipe_all(pipe, frame_bytes)
+
+                frames_now = frame_idx + 1
+                if progress_cb is not None:
+                    now = time.monotonic()
+                    if frame_idx == 0 or frames_now >= total_frames or (now - last_emit >= 0.1):
+                        last_emit = now
+                        with state_lock:
+                            bytes_done = min(file_size, state["bytes_done"])
+                        elapsed = time.perf_counter() - t0
+                        enc_elapsed = max(1e-6, time.perf_counter() - t_enc_start)
+                        frac = (bytes_done / file_size) if file_size > 0 else 1.0
+                        pct = 10.0 + 85.0 * min(1.0, frac)
+                        _emit_progress(
+                            progress_cb,
+                            {
+                                "phase": "encoding",
+                                "frame": frames_now,
+                                "total_frames": total_frames,
+                                "bytes_done": bytes_done,
+                                "total_bytes": file_size,
+                                "percent": round(pct, 1),
+                                "elapsed_sec": round(elapsed, 3),
+                                "throughput_bytes_per_sec": round(bytes_done / enc_elapsed, 1),
+                                "message": f"Encoding frame {frames_now}/{total_frames}",
+                            },
+                        )
+        with state_lock:
+            state["video_payload_bytes"] = video_payload
+    except BaseException as exc:
+        errors.append(exc)
+        abort_event.set()
 
 
 def _zero_pad(data: bytes, target_len: int) -> bytes:
@@ -240,13 +313,22 @@ def encode_file(
         ]
     )
 
+    v_frame_bytes = config.v_frame_bytes
+    a_frame_bytes = config.a_frame_bytes
+    header_len = len(header)
+    total_frames = _calc_total_frames(file_size, header_len, v_frame_bytes, a_frame_bytes)
+
     proc: subprocess.Popen[bytes] | None = None
-    v_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=2)
-    a_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=64)
     abort_event = threading.Event()
     v_errors: list[BaseException] = []
     a_errors: list[BaseException] = []
     stderr_chunks: list[bytes] = []
+    state: dict[str, int] = {
+        "bytes_done": 0,
+        "audio_payload_bytes": 0,
+        "video_payload_bytes": 0,
+    }
+    state_lock = threading.Lock()
 
     def _drain_stderr(stream: BinaryIO | None) -> None:
         if stream is None:
@@ -275,121 +357,90 @@ def encode_file(
         os.close(ar)
 
     t_v = threading.Thread(
-        target=_pipe_writer, args=(vw, v_queue, v_errors, abort_event), daemon=True
+        target=_video_stream_worker,
+        args=(
+            vw,
+            in_path,
+            file_size,
+            header,
+            v_frame_bytes,
+            a_frame_bytes,
+            total_frames,
+            v_errors,
+            abort_event,
+            state,
+            state_lock,
+            progress_cb,
+            t0,
+        ),
+        daemon=True,
     )
     t_a = threading.Thread(
-        target=_pipe_writer, args=(aw, a_queue, a_errors, abort_event), daemon=True
+        target=_audio_stream_worker,
+        args=(
+            aw,
+            in_path,
+            file_size,
+            v_frame_bytes,
+            a_frame_bytes,
+            header_len,
+            total_frames,
+            a_errors,
+            abort_event,
+            state,
+            state_lock,
+        ),
+        daemon=True,
     )
     t_err = threading.Thread(target=_drain_stderr, args=(proc.stderr,), daemon=True)
     t_v.start()
     t_a.start()
     t_err.start()
 
-    v_frame_bytes = config.v_frame_bytes
-    a_frame_bytes = config.a_frame_bytes
-    header_len = len(header)
-    first_v_payload_cap = v_frame_bytes - header_len
+    try:
+        t_a.join()
+        t_v.join()
+    except BaseException:
+        abort_event.set()
+        _terminate_proc(proc)
+        t_a.join()
+        t_v.join()
+        t_err.join()
+        raise
 
-    frames = 0
-    bytes_read = 0
-    audio_payload_bytes = 0
-    video_payload_bytes = 0
-    stream_error: BaseException | None = None
-    total_frames = _calc_total_frames(file_size, header_len, v_frame_bytes, a_frame_bytes)
-    t_enc_start = time.perf_counter()
-    last_emit = 0.0
-
-    def _emit_encode(force: bool = False) -> None:
-        nonlocal last_emit
-        if progress_cb is None:
-            return
-        now = time.monotonic()
-        if not force and (now - last_emit < 0.1):
-            return
-        last_emit = now
-        elapsed = time.perf_counter() - t0
-        enc_elapsed = max(1e-6, time.perf_counter() - t_enc_start)
-        frac = (bytes_read / file_size) if file_size > 0 else 1.0
-        pct = 10.0 + 85.0 * min(1.0, frac)
+    if not a_errors and not v_errors:
         _emit_progress(
             progress_cb,
             {
-                "phase": "encoding",
-                "frame": frames,
+                "phase": "finalizing",
+                "frame": total_frames,
                 "total_frames": total_frames,
-                "bytes_done": bytes_read,
+                "bytes_done": file_size,
                 "total_bytes": file_size,
-                "percent": round(pct, 1),
-                "elapsed_sec": round(elapsed, 3),
-                "throughput_bytes_per_sec": round(bytes_read / enc_elapsed, 1),
-                "message": f"Encoding frame {frames}/{total_frames}",
+                "percent": 98.0,
+                "elapsed_sec": round(time.perf_counter() - t0, 3),
+                "message": "Finalizing container...",
             },
         )
+    else:
+        _terminate_proc(proc)
 
-    try:
-        with open(in_path, "rb") as src:
-            # Frame 0 is always written (even for 0-byte files) so the header exists.
-            a_chunk = read_exact(src, a_frame_bytes)
-            bytes_read += len(a_chunk)
-            audio_payload_bytes += len(a_chunk)
-            _enqueue_frame(a_queue, _zero_pad(a_chunk, a_frame_bytes), abort_event)
-
-            v_chunk = read_exact(src, first_v_payload_cap)
-            bytes_read += len(v_chunk)
-            video_payload_bytes += len(v_chunk)
-            _enqueue_frame(
-                v_queue, header + _zero_pad(v_chunk, first_v_payload_cap), abort_event
-            )
-            frames = 1
-            _emit_encode(force=True)
-
-            while bytes_read < file_size:
-                a_chunk = read_exact(src, a_frame_bytes)
-                bytes_read += len(a_chunk)
-                audio_payload_bytes += len(a_chunk)
-                _enqueue_frame(a_queue, _zero_pad(a_chunk, a_frame_bytes), abort_event)
-
-                v_chunk = read_exact(src, v_frame_bytes)
-                bytes_read += len(v_chunk)
-                video_payload_bytes += len(v_chunk)
-                _enqueue_frame(v_queue, _zero_pad(v_chunk, v_frame_bytes), abort_event)
-                frames += 1
-                _emit_encode(force=(bytes_read >= file_size))
-    except BaseException as exc:
-        stream_error = exc
-    finally:
-        if stream_error is None:
-            _emit_progress(
-                progress_cb,
-                {
-                    "phase": "finalizing",
-                    "frame": frames,
-                    "total_frames": total_frames,
-                    "bytes_done": bytes_read,
-                    "total_bytes": file_size,
-                    "percent": 98.0,
-                    "elapsed_sec": round(time.perf_counter() - t0, 3),
-                    "message": "Finalizing container...",
-                },
-            )
-        _signal_writer_stop(a_queue, t_a)
-        _signal_writer_stop(v_queue, t_v)
-        t_a.join()
-        t_v.join()
-        rc = proc.wait()
-        t_err.join()
-        if proc.stderr is not None and not proc.stderr.closed:
-            proc.stderr.close()
+    rc = proc.wait()
+    t_err.join()
+    if proc.stderr is not None and not proc.stderr.closed:
+        proc.stderr.close()
 
     stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
 
-    if stream_error is not None:
-        raise RuntimeError(f"Encoding failed while reading/writing pipes: {stream_error}\n{stderr_text}")
     if a_errors or v_errors:
         detail = "; ".join(str(e) for e in (a_errors + v_errors))
         raise RuntimeError(f"Pipe writer error during encode: {detail}\n{stderr_text}")
     if rc != 0:
         raise RuntimeError(f"ffmpeg encode exited with code {rc}: {stderr_text}")
+
+    frames = total_frames
+    audio_payload_bytes = state["audio_payload_bytes"]
+    video_payload_bytes = state["video_payload_bytes"]
 
     elapsed = time.perf_counter() - t0
     output_size = out_path.stat().st_size

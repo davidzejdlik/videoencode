@@ -664,3 +664,70 @@ fn test_ffmpeg_e2e_roundtrips_all_modes() {
         CoreError::Cancelled
     ));
 }
+
+#[test]
+fn test_raw_multiframe_large_video_small_audio_no_deadlock() {
+    let tools = probe_tools();
+    if !tools.all_required_available() {
+        return;
+    }
+
+    let dir = tempdir().unwrap();
+    let cfg = build_config(
+        "playable",
+        ConfigOverrides {
+            width: Some(1280),
+            height: Some(720),
+            fps: Some(60),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let filename = "large_v_small_a.bin";
+    let header_len = FIXED_HEADER_SIZE as u64 + filename.len() as u64;
+    let frame0_cap = cfg.a_frame_bytes() + (cfg.v_frame_bytes() - header_len);
+    let total_len = (frame0_cap + 9 * cfg.frame_capacity_bytes()) as usize;
+    let payload: Vec<u8> = (0..total_len)
+        .map(|i| ((i.wrapping_mul(131).wrapping_add(17)) & 0xFF) as u8)
+        .collect();
+
+    let src = dir.path().join(filename);
+    fs::write(&src, &payload).unwrap();
+    let encoded = dir.path().join("encoded.mkv");
+    let decoded = dir.path().join("decoded.bin");
+
+    let enc = encode(
+        EncodeRequest {
+            preset: "playable".into(),
+            config: cfg,
+            input_path: Some(src),
+            output_path: Some(encoded.clone()),
+            cover_path: None,
+            text_data: None,
+            password: None,
+            keyfile: None,
+            repeats: 1,
+            crf: None,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(enc.frames, 10);
+
+    let dec = decode(
+        DecodeRequest {
+            source: encoded.to_string_lossy().into_owned(),
+            output_path: Some(decoded.clone()),
+            force: false,
+            password: None,
+            keyfile: None,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(dec.frames_read, 10);
+    assert_eq!(dec.sha256_hex, enc.sha256_hex);
+    assert_eq!(fs::read(&decoded).unwrap(), payload);
+}

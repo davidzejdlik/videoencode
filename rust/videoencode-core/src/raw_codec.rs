@@ -1,9 +1,9 @@
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
@@ -642,40 +642,162 @@ pub fn inspect_video(
     })
 }
 
-fn spawn_pipe_writer<W: Write + Send + 'static>(
+#[allow(clippy::too_many_arguments)]
+fn stream_audio_frames<W: Write>(
     mut writer: W,
-    rx: mpsc::Receiver<Vec<u8>>,
-    abort: Arc<AtomicBool>,
-) -> thread::JoinHandle<std::io::Result<()>> {
-    thread::spawn(move || {
-        while let Ok(chunk) = rx.recv() {
-            if abort.load(Ordering::Relaxed) {
-                break;
-            }
-            if let Err(e) = writer.write_all(&chunk) {
-                abort.store(true, Ordering::Relaxed);
-                return Err(e);
-            }
-        }
-        let _ = writer.flush();
-        Ok(())
-    })
-}
-
-fn send_chunk(
-    tx: &mpsc::SyncSender<Vec<u8>>,
-    chunk: Vec<u8>,
+    input_path: &Path,
+    file_size: u64,
+    v_frame_bytes: usize,
+    a_frame_bytes: usize,
+    header_len: usize,
+    total_frames: u64,
     abort: &AtomicBool,
     cancel: Option<&CancelToken>,
-) -> Result<()> {
-    check_cancel(cancel)?;
-    if abort.load(Ordering::Relaxed) {
-        return Err(CoreError::ProcessFailed(
-            "FFmpeg pipe writer aborted".to_string(),
-        ));
+    bytes_done: &AtomicU64,
+) -> Result<u64> {
+    let first_v_payload_cap = v_frame_bytes - header_len;
+    let frame_cap = (a_frame_bytes + v_frame_bytes) as u64;
+    let frame0_cap = (a_frame_bytes + first_v_payload_cap) as u64;
+
+    let mut src = File::open(input_path)?;
+    let mut a_buf = vec![0u8; a_frame_bytes];
+    let mut audio_payload_bytes = 0u64;
+
+    for frame_idx in 0..total_frames {
+        check_cancel(cancel)?;
+        if abort.load(Ordering::Acquire) {
+            return Err(CoreError::ProcessFailed(
+                "Audio pipe writer aborted".to_string(),
+            ));
+        }
+
+        let offset = if frame_idx == 0 {
+            0
+        } else {
+            frame0_cap + (frame_idx - 1) * frame_cap
+        };
+
+        a_buf.fill(0);
+        if offset < file_size {
+            src.seek(SeekFrom::Start(offset))?;
+            let to_read = ((file_size - offset) as usize).min(a_frame_bytes);
+            let n = read_exact_or_eof(&mut src, &mut a_buf[..to_read])?;
+            audio_payload_bytes += n as u64;
+            bytes_done.fetch_add(n as u64, Ordering::Relaxed);
+        }
+
+        if let Err(e) = writer.write_all(&a_buf) {
+            abort.store(true, Ordering::Release);
+            return Err(CoreError::Io(e));
+        }
     }
-    tx.send(chunk)
-        .map_err(|_| CoreError::ProcessFailed("FFmpeg pipe writer closed unexpectedly".to_string()))
+
+    if let Err(e) = writer.flush() {
+        abort.store(true, Ordering::Release);
+        return Err(CoreError::Io(e));
+    }
+    Ok(audio_payload_bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_video_frames<W: Write>(
+    mut writer: W,
+    input_path: &Path,
+    file_size: u64,
+    header: &[u8],
+    v_frame_bytes: usize,
+    a_frame_bytes: usize,
+    total_frames: u64,
+    abort: &AtomicBool,
+    cancel: Option<&CancelToken>,
+    bytes_done: &AtomicU64,
+    t0: Instant,
+    progress_cb: Option<&ProgressCb>,
+) -> Result<u64> {
+    let header_len = header.len();
+    let first_v_payload_cap = v_frame_bytes - header_len;
+    let frame_cap = (a_frame_bytes + v_frame_bytes) as u64;
+    let frame0_cap = (a_frame_bytes + first_v_payload_cap) as u64;
+
+    let mut src = File::open(input_path)?;
+    let mut v_buf = vec![0u8; v_frame_bytes];
+    let mut video_payload_bytes = 0u64;
+    let t_enc = Instant::now();
+    let mut last_emit = Instant::now();
+
+    for frame_idx in 0..total_frames {
+        check_cancel(cancel)?;
+        if abort.load(Ordering::Acquire) {
+            return Err(CoreError::ProcessFailed(
+                "Video pipe writer aborted".to_string(),
+            ));
+        }
+
+        v_buf.fill(0);
+        if frame_idx == 0 {
+            v_buf[..header_len].copy_from_slice(header);
+            let offset = a_frame_bytes as u64;
+            if offset < file_size {
+                src.seek(SeekFrom::Start(offset))?;
+                let to_read = ((file_size - offset) as usize).min(first_v_payload_cap);
+                let n = read_exact_or_eof(&mut src, &mut v_buf[header_len..header_len + to_read])?;
+                video_payload_bytes += n as u64;
+                bytes_done.fetch_add(n as u64, Ordering::Relaxed);
+            }
+        } else {
+            let offset = frame0_cap + (frame_idx - 1) * frame_cap + a_frame_bytes as u64;
+            if offset < file_size {
+                src.seek(SeekFrom::Start(offset))?;
+                let to_read = ((file_size - offset) as usize).min(v_frame_bytes);
+                let n = read_exact_or_eof(&mut src, &mut v_buf[..to_read])?;
+                video_payload_bytes += n as u64;
+                bytes_done.fetch_add(n as u64, Ordering::Relaxed);
+            }
+        }
+
+        if let Err(e) = writer.write_all(&v_buf) {
+            abort.store(true, Ordering::Release);
+            return Err(CoreError::Io(e));
+        }
+
+        let frames_now = frame_idx + 1;
+        if progress_cb.is_some()
+            && (frame_idx == 0
+                || frames_now >= total_frames
+                || last_emit.elapsed().as_millis() >= 100)
+        {
+            last_emit = Instant::now();
+            let done = bytes_done.load(Ordering::Relaxed).min(file_size);
+            let elapsed = t0.elapsed().as_secs_f64();
+            let enc_elapsed = t_enc.elapsed().as_secs_f64().max(1e-6);
+            let frac = if file_size > 0 {
+                (done as f64 / file_size as f64).min(1.0)
+            } else {
+                1.0
+            };
+            let pct = 10.0 + 85.0 * frac;
+            emit_progress(
+                progress_cb,
+                ProgressEvent {
+                    phase: "encoding".to_string(),
+                    message: format!("Encoding frame {frames_now}/{total_frames}"),
+                    percent: Some(round1(pct)),
+                    frame: Some(frames_now as usize),
+                    total_frames: Some(total_frames as usize),
+                    bytes_done: Some(done),
+                    total_bytes: Some(file_size),
+                    elapsed_sec: Some(round3(elapsed)),
+                    throughput_bytes_per_sec: Some(round1(done as f64 / enc_elapsed)),
+                },
+            );
+        }
+    }
+
+    if let Err(e) = writer.flush() {
+        abort.store(true, Ordering::Release);
+        return Err(CoreError::Io(e));
+    }
+    Ok(video_payload_bytes)
 }
 
 #[cfg(unix)]
@@ -755,7 +877,7 @@ mod win_pipe {
 
     static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-    unsafe fn cancel_and_wait_overlapped(handle: HANDLE, ov: &mut OVERLAPPED) {
+    unsafe fn cancel_and_wait_overlapped(handle: HANDLE, ov: &OVERLAPPED) {
         CancelIoEx(handle, ov);
         let mut transferred = 0u32;
         let _ = GetOverlappedResult(handle, ov, &mut transferred, 1);
@@ -841,11 +963,11 @@ mod win_pipe {
 
             let res = loop {
                 if let Err(e) = check_cancel(cancel) {
-                    unsafe { cancel_and_wait_overlapped(self.handle, &mut ov) };
+                    unsafe { cancel_and_wait_overlapped(self.handle, &ov) };
                     break Err(e);
                 }
                 if abort.load(Ordering::Acquire) {
-                    unsafe { cancel_and_wait_overlapped(self.handle, &mut ov) };
+                    unsafe { cancel_and_wait_overlapped(self.handle, &ov) };
                     break Err(CoreError::ProcessFailed(
                         "Audio pipe connection aborted".to_string(),
                     ));
@@ -853,7 +975,7 @@ mod win_pipe {
                 if !proc_handle.is_null()
                     && unsafe { WaitForSingleObject(proc_handle, 0) } == WAIT_OBJECT_0
                 {
-                    unsafe { cancel_and_wait_overlapped(self.handle, &mut ov) };
+                    unsafe { cancel_and_wait_overlapped(self.handle, &ov) };
                     break Err(CoreError::ProcessFailed(
                         "ffmpeg exited early before opening audio pipe".to_string(),
                     ));
@@ -862,15 +984,14 @@ mod win_pipe {
                 let wait_res = unsafe { WaitForSingleObject(self.event, 50) };
                 if wait_res == WAIT_OBJECT_0 {
                     let mut transferred = 0u32;
-                    let ok =
-                        unsafe { GetOverlappedResult(self.handle, &mut ov, &mut transferred, 0) };
+                    let ok = unsafe { GetOverlappedResult(self.handle, &ov, &mut transferred, 0) };
                     if ok != 0 {
                         break Ok(());
                     }
                     break Err(CoreError::Io(io::Error::last_os_error()));
                 } else if wait_res != WAIT_TIMEOUT {
                     let io_err = io::Error::last_os_error();
-                    unsafe { cancel_and_wait_overlapped(self.handle, &mut ov) };
+                    unsafe { cancel_and_wait_overlapped(self.handle, &ov) };
                     break Err(CoreError::Io(io_err));
                 }
             };
@@ -943,7 +1064,7 @@ mod win_pipe {
             let deadline = Instant::now() + Duration::from_secs(60);
             loop {
                 let mut transferred = 0u32;
-                let res = unsafe { GetOverlappedResult(self.handle, &mut ov, &mut transferred, 0) };
+                let res = unsafe { GetOverlappedResult(self.handle, &ov, &mut transferred, 0) };
                 if res != 0 {
                     return Ok(transferred as usize);
                 }
@@ -952,21 +1073,21 @@ mod win_pipe {
                     return Err(io::Error::from_raw_os_error(g_err as i32));
                 }
                 if self.cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-                    unsafe { cancel_and_wait_overlapped(self.handle, &mut ov) };
+                    unsafe { cancel_and_wait_overlapped(self.handle, &ov) };
                     return Err(io::Error::new(
                         io::ErrorKind::Interrupted,
                         "Named pipe write cancelled",
                     ));
                 }
                 if self.abort.load(Ordering::Acquire) {
-                    unsafe { cancel_and_wait_overlapped(self.handle, &mut ov) };
+                    unsafe { cancel_and_wait_overlapped(self.handle, &ov) };
                     return Err(io::Error::new(
                         io::ErrorKind::BrokenPipe,
                         "Named pipe write aborted",
                     ));
                 }
                 if Instant::now() >= deadline {
-                    unsafe { cancel_and_wait_overlapped(self.handle, &mut ov) };
+                    unsafe { cancel_and_wait_overlapped(self.handle, &ov) };
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "Timed out writing to Windows named pipe",
@@ -1061,8 +1182,17 @@ pub fn encode_file(
     )?;
     let header_len = header.len();
 
+    let total_frames = calc_total_frames(
+        file_size,
+        header_len as u64,
+        v_frame_bytes as u64,
+        a_frame_bytes as u64,
+    );
+    let abort_flag = Arc::new(AtomicBool::new(false));
+    let bytes_done = AtomicU64::new(0);
+
     #[cfg(unix)]
-    let (mut child_guard, v_tx, a_tx, t_v, t_a, t_err, abort_flag) = {
+    let (mut child_guard, stderr, vw_file, aw_file) = {
         use std::os::unix::process::CommandExt;
 
         let pipes = create_unix_pipes()?;
@@ -1115,24 +1245,12 @@ pub fn encode_file(
         drop(pipes.ar_file);
 
         let mut guard = ChildGuard::new(child, cancel);
-        let mut stderr = guard.child.stderr.take().expect("piped stderr");
-        let t_err = thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr.read_to_end(&mut buf);
-            buf
-        });
-
-        let abort_flag = Arc::new(AtomicBool::new(false));
-        let (v_tx, v_rx) = mpsc::sync_channel::<Vec<u8>>(2);
-        let (a_tx, a_rx) = mpsc::sync_channel::<Vec<u8>>(64);
-        let t_v = spawn_pipe_writer(pipes.vw_file, v_rx, Arc::clone(&abort_flag));
-        let t_a = spawn_pipe_writer(pipes.aw_file, a_rx, Arc::clone(&abort_flag));
-
-        (guard, v_tx, a_tx, t_v, t_a, t_err, abort_flag)
+        let stderr = guard.child.stderr.take().expect("piped stderr");
+        (guard, stderr, pipes.vw_file, pipes.aw_file)
     };
 
     #[cfg(windows)]
-    let (mut child_guard, v_tx, a_tx, t_v, t_a, t_err, abort_flag) = {
+    let (mut child_guard, stderr, stdin, audio_pipe, ffmpeg_pid) = {
         let audio_pipe = win_pipe::WinNamedPipeServer::create()?;
         let mut cmd = Command::new(&ffmpeg);
         cmd.args(["-hide_banner", "-loglevel", "error"])
@@ -1166,140 +1284,107 @@ pub fn encode_file(
         let ffmpeg_pid = child.id();
         let mut guard = ChildGuard::new(child, cancel);
         let stdin = guard.child.stdin.take().expect("piped stdin");
-        let mut stderr = guard.child.stderr.take().expect("piped stderr");
-        let t_err = thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr.read_to_end(&mut buf);
-            buf
-        });
-
-        let abort_flag = Arc::new(AtomicBool::new(false));
-        let (v_tx, v_rx) = mpsc::sync_channel::<Vec<u8>>(2);
-        let (a_tx, a_rx) = mpsc::sync_channel::<Vec<u8>>(64);
-        let t_v = spawn_pipe_writer(stdin, v_rx, Arc::clone(&abort_flag));
-
-        let abort_a = Arc::clone(&abort_flag);
-        let cancel_a = cancel.cloned();
-        let t_a = thread::spawn(move || -> std::io::Result<()> {
-            audio_pipe
-                .wait_for_client(ffmpeg_pid, &abort_a, cancel_a.as_ref())
-                .map_err(|e| {
-                    abort_a.store(true, Ordering::Release);
-                    std::io::Error::other(e.to_string())
-                })?;
-            let mut writer = audio_pipe.into_writer(Arc::clone(&abort_a), cancel_a);
-            while let Ok(chunk) = a_rx.recv() {
-                if abort_a.load(Ordering::Acquire) {
-                    break;
-                }
-                if let Err(e) = writer.write_all(&chunk) {
-                    abort_a.store(true, Ordering::Release);
-                    return Err(e);
-                }
-            }
-            let _ = writer.flush();
-            Ok(())
-        });
-
-        (guard, v_tx, a_tx, t_v, t_a, t_err, abort_flag)
+        let stderr = guard.child.stderr.take().expect("piped stderr");
+        (guard, stderr, stdin, audio_pipe, ffmpeg_pid)
     };
 
-    let total_frames = calc_total_frames(
-        file_size,
-        header_len as u64,
-        v_frame_bytes as u64,
-        a_frame_bytes as u64,
-    );
-    let mut frames = 0u64;
-    let mut bytes_read = 0u64;
-    let mut audio_payload_bytes = 0u64;
-    let mut video_payload_bytes = 0u64;
-    let t_enc = Instant::now();
-    let mut last_emit = Instant::now();
+    let t_err = thread::spawn(move || {
+        let mut stderr = stderr;
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+        buf
+    });
 
-    let emit_encode =
-        |force: bool, frames_now: u64, bytes_done: u64, last_emit_ref: &mut Instant| {
-            if progress_cb.is_none() {
-                return;
-            }
-            if !force && last_emit_ref.elapsed().as_millis() < 100 {
-                return;
-            }
-            *last_emit_ref = Instant::now();
-            let elapsed = t0.elapsed().as_secs_f64();
-            let enc_elapsed = t_enc.elapsed().as_secs_f64().max(1e-6);
-            let frac = if file_size > 0 {
-                (bytes_done as f64 / file_size as f64).min(1.0)
-            } else {
-                1.0
-            };
-            let pct = 10.0 + 85.0 * frac;
-            emit_progress(
-                progress_cb,
-                ProgressEvent {
-                    phase: "encoding".to_string(),
-                    message: format!("Encoding frame {frames_now}/{total_frames}"),
-                    percent: Some(round1(pct)),
-                    frame: Some(frames_now as usize),
-                    total_frames: Some(total_frames as usize),
-                    bytes_done: Some(bytes_done),
-                    total_bytes: Some(file_size),
-                    elapsed_sec: Some(round3(elapsed)),
-                    throughput_bytes_per_sec: Some(round1(bytes_done as f64 / enc_elapsed)),
-                },
-            );
+    let (a_res, v_res) = thread::scope(|s| {
+        #[cfg(unix)]
+        let h_a = s.spawn(|| {
+            stream_audio_frames(
+                aw_file,
+                input_path,
+                file_size,
+                v_frame_bytes,
+                a_frame_bytes,
+                header_len,
+                total_frames,
+                &abort_flag,
+                cancel,
+                &bytes_done,
+            )
+        });
+
+        #[cfg(windows)]
+        let h_a = {
+            let abort_a = Arc::clone(&abort_flag);
+            let cancel_a = cancel.cloned();
+            let bytes_ref = &bytes_done;
+            s.spawn(move || {
+                audio_pipe
+                    .wait_for_client(ffmpeg_pid, &abort_a, cancel_a.as_ref())
+                    .map_err(|e| {
+                        abort_a.store(true, Ordering::Release);
+                        e
+                    })?;
+                let writer = audio_pipe.into_writer(Arc::clone(&abort_a), cancel_a.clone());
+                stream_audio_frames(
+                    writer,
+                    input_path,
+                    file_size,
+                    v_frame_bytes,
+                    a_frame_bytes,
+                    header_len,
+                    total_frames,
+                    &abort_a,
+                    cancel_a.as_ref(),
+                    bytes_ref,
+                )
+            })
         };
 
-    let stream_res: Result<()> = (|| {
-        let mut src = File::open(input_path)?;
+        #[cfg(unix)]
+        let v_writer = vw_file;
+        #[cfg(windows)]
+        let v_writer = stdin;
 
-        // Frame 0 (always written even for 0-byte files)
-        let mut a_buf = vec![0u8; a_frame_bytes];
-        let a_n = read_exact_or_eof(&mut src, &mut a_buf)?;
-        bytes_read += a_n as u64;
-        audio_payload_bytes += a_n as u64;
-        send_chunk(&a_tx, a_buf, &abort_flag, cancel)?;
+        let h_v = s.spawn(|| {
+            stream_video_frames(
+                v_writer,
+                input_path,
+                file_size,
+                &header,
+                v_frame_bytes,
+                a_frame_bytes,
+                total_frames,
+                &abort_flag,
+                cancel,
+                &bytes_done,
+                t0,
+                progress_cb,
+            )
+        });
 
-        let mut v_buf = vec![0u8; v_frame_bytes];
-        v_buf[..header_len].copy_from_slice(&header);
-        let v_n = read_exact_or_eof(&mut src, &mut v_buf[header_len..])?;
-        bytes_read += v_n as u64;
-        video_payload_bytes += v_n as u64;
-        send_chunk(&v_tx, v_buf, &abort_flag, cancel)?;
+        let a_res = h_a.join().unwrap_or_else(|_| {
+            Err(CoreError::ProcessFailed(
+                "Audio stream thread panicked".to_string(),
+            ))
+        });
+        let v_res = h_v.join().unwrap_or_else(|_| {
+            Err(CoreError::ProcessFailed(
+                "Video stream thread panicked".to_string(),
+            ))
+        });
+        (a_res, v_res)
+    });
 
-        frames = 1;
-        emit_encode(true, frames, bytes_read, &mut last_emit);
-
-        while bytes_read < file_size {
-            check_cancel(cancel)?;
-            let mut a_buf = vec![0u8; a_frame_bytes];
-            let a_n = read_exact_or_eof(&mut src, &mut a_buf)?;
-            bytes_read += a_n as u64;
-            audio_payload_bytes += a_n as u64;
-            send_chunk(&a_tx, a_buf, &abort_flag, cancel)?;
-
-            let mut v_buf = vec![0u8; v_frame_bytes];
-            let v_n = read_exact_or_eof(&mut src, &mut v_buf)?;
-            bytes_read += v_n as u64;
-            video_payload_bytes += v_n as u64;
-            send_chunk(&v_tx, v_buf, &abort_flag, cancel)?;
-
-            frames += 1;
-            emit_encode(bytes_read >= file_size, frames, bytes_read, &mut last_emit);
-        }
-        Ok(())
-    })();
-
-    if stream_res.is_ok() {
+    if a_res.is_ok() && v_res.is_ok() {
         emit_progress(
             progress_cb,
             ProgressEvent {
                 phase: "finalizing".to_string(),
                 message: "Finalizing container...".to_string(),
                 percent: Some(98.0),
-                frame: Some(frames as usize),
+                frame: Some(total_frames as usize),
                 total_frames: Some(total_frames as usize),
-                bytes_done: Some(bytes_read),
+                bytes_done: Some(file_size),
                 total_bytes: Some(file_size),
                 elapsed_sec: Some(round3(t0.elapsed().as_secs_f64())),
                 throughput_bytes_per_sec: None,
@@ -1310,27 +1395,29 @@ pub fn encode_file(
         child_guard.terminate_and_wait();
     }
 
-    drop(a_tx);
-    drop(v_tx);
-    let a_join = t_a.join().unwrap_or(Ok(()));
-    let v_join = t_v.join().unwrap_or(Ok(()));
-
     let status = child_guard.wait()?;
     let stderr_bytes = t_err.join().unwrap_or_default();
     let stderr_text = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
 
     check_cancel(cancel)?;
-    stream_res?;
-    if let Err(e) = a_join {
-        return Err(CoreError::ProcessFailed(format!(
-            "Audio pipe writer error during encode: {e}\n{stderr_text}"
-        )));
-    }
-    if let Err(e) = v_join {
-        return Err(CoreError::ProcessFailed(format!(
-            "Video pipe writer error during encode: {e}\n{stderr_text}"
-        )));
-    }
+    let audio_payload_bytes = a_res.map_err(|e| {
+        if stderr_text.is_empty() {
+            e
+        } else {
+            CoreError::ProcessFailed(format!(
+                "Audio stream error during encode: {e}\n{stderr_text}"
+            ))
+        }
+    })?;
+    let video_payload_bytes = v_res.map_err(|e| {
+        if stderr_text.is_empty() {
+            e
+        } else {
+            CoreError::ProcessFailed(format!(
+                "Video stream error during encode: {e}\n{stderr_text}"
+            ))
+        }
+    })?;
     if !status.success() {
         return Err(CoreError::ProcessFailed(format!(
             "ffmpeg encode exited with code {}: {stderr_text}",
@@ -1338,6 +1425,7 @@ pub fn encode_file(
         )));
     }
 
+    let frames = total_frames;
     let elapsed = t0.elapsed().as_secs_f64();
     let output_size = fs::metadata(output_path)?.len();
     let duration_sec = frames as f64 / f64::from(config.fps);
