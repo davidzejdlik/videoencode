@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "feat/**"
+      - "feat/initial-optimized"
+  pull_request:
+    branches:
+      - "feat/initial-optimized"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-and-smoke:
+    name: ${{ matrix.os }} (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies (ffmpeg + X11/OpenGL runtime for CI tests)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ffmpeg \
+            xvfb \
+            libgl1 \
+            libegl1 \
+            libgl1-mesa-dri \
+            libxkbcommon0 \
+            libxkbcommon-x11-0 \
+            libxcursor1 \
+            libxi6 \
+            libxrandr2
+
+      - name: Install Windows FFmpeg (for CI tests only)
+        if: runner.os == 'Windows'
+        uses: FedericoCarboni/setup-ffmpeg@v3
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: python -m pip install --upgrade pip cryptography
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Check Rust formatting
+        working-directory: rust
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        working-directory: rust
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Rust workspace tests
+        working-directory: rust
+        run: cargo test --workspace
+
+      - name: Build release CLI
+        working-directory: rust
+        run: cargo build --release -p videoencode-cli
+
+      - name: Run Python & Rust<->Python cross-compatibility tests (Linux)
+        if: runner.os == 'Linux'
+        env:
+          VIDEOENCODE_BIN: ${{ github.workspace }}/rust/target/release/videoencode
+        run: python3 -B -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Run Python & Rust<->Python cross-compatibility tests (Windows)
+        if: runner.os == 'Windows'
+        env:
+          PYTHONUTF8: "1"
+          VIDEOENCODE_BIN: ${{ github.workspace }}\rust\target\release\videoencode.exe
+        run: python -B -m unittest tests/test_rust_compat.py tests/test_youtube_codec.py -v
+
+      - name: Build release GUI
+        working-directory: rust
+        run: cargo build --release -p videoencode-gui
+
+      - name: Smoke test release CLI & GUI (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          ./rust/target/release/videoencode --version
+          ./rust/target/release/videoencode capacity --preset max --json
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ./rust/target/release/videoencode-gui --smoke-test
+
+      - name: Smoke test release CLI & GUI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\rust\target\release\videoencode.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\videoencode.exe capacity --preset max --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $proc = Start-Process -FilePath ".\rust\target\release\videoencode-gui.exe" -ArgumentList "--smoke-test" -NoNewWindow -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }

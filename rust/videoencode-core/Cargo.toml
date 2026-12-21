@@ -1,0 +1,37 @@
+[package]
+name = "videoencode-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core encoding, Reed-Solomon FEC, YouTube-resilient, and steganography engine for videoencode"
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+crc32fast = "1.4"
+flate2 = "1.0"
+hex = "0.4"
+rand = "0.8"
+rayon = "1.10"
+scrypt = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+which = "7"
+xz2 = { version = "0.1", features = ["static"] }
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
