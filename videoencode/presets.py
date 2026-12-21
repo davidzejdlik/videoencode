@@ -30,7 +30,14 @@ CONTAINER_EXT: dict[str, str] = {
     "mp4": ".mp4",
 }
 
-SUPPORTED_VCODECS = {"rawvideo", "ffv1", "libx264", "hevc"}
+SUPPORTED_VCODECS = {
+    "rawvideo",
+    "ffv1",
+    "libx264",
+    "hevc",
+    "h264_videotoolbox",
+    "hevc_videotoolbox",
+}
 SUPPORTED_MODES = {"raw", "youtube", "stego-sei", "stego-perceptual"}
 YT_FRAME_HEADER_SIZE = 22  # struct("<4sBBBBIIHI")
 STG_FRAME_HEADER_SIZE = 22  # struct("<4sBBBBIIHI")

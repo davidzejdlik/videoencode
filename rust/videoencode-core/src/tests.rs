@@ -21,7 +21,10 @@ use crate::stego_qim::{
     extract_bytes_from_y_plane, STEGO_BALANCED, STEGO_HIGH, STEGO_ROBUST,
 };
 use crate::stego_sei::{add_epb, build_sei_nalu, parse_sei_nalu_for_chunks, remove_epb};
-use crate::tools::{configure_hidden, probe_tools};
+use crate::tools::{
+    build_hwaccel_decode_args, build_video_encode_args, configure_hidden, crf_to_vt_quality,
+    detect_videotoolbox_encoders, detect_videotoolbox_hwaccel, hwaccel_disabled, probe_tools,
+};
 use crate::youtube_codec::{
     bytes_to_yuv420_frame, decode_frame_packet, encode_frame_packet, y_plane_to_bytes, YTProfile,
 };
@@ -730,4 +733,77 @@ fn test_raw_multiframe_large_video_small_audio_no_deadlock() {
     assert_eq!(dec.frames_read, 10);
     assert_eq!(dec.sha256_hex, enc.sha256_hex);
     assert_eq!(fs::read(&decoded).unwrap(), payload);
+}
+
+#[test]
+fn test_crf_to_vt_quality_mapping() {
+    assert_eq!(crf_to_vt_quality(0), 100);
+    assert_eq!(crf_to_vt_quality(17), 76);
+    assert_eq!(crf_to_vt_quality(18), 75);
+    assert_eq!(crf_to_vt_quality(28), 61);
+    assert_eq!(crf_to_vt_quality(100), 1);
+}
+
+#[test]
+fn test_hwaccel_encode_and_decode_args() {
+    let report = probe_tools();
+    let Some(ffmpeg) = report.ffmpeg.path.as_deref() else {
+        return;
+    };
+    let (has_h264_vt, has_hevc_vt) = detect_videotoolbox_encoders(ffmpeg);
+    let disabled = hwaccel_disabled();
+
+    let h264_args = build_video_encode_args(ffmpeg, "libx264", 18);
+    let h264_vt_args = build_video_encode_args(ffmpeg, "h264_videotoolbox", 17);
+    if has_h264_vt && !disabled {
+        assert_eq!(
+            h264_args,
+            vec!["-c:v", "h264_videotoolbox", "-q:v", "75", "-allow_sw", "1"]
+        );
+        assert_eq!(
+            h264_vt_args,
+            vec!["-c:v", "h264_videotoolbox", "-q:v", "76", "-allow_sw", "1"]
+        );
+        assert_eq!(report.hw_encoder.as_deref(), Some("h264_videotoolbox"));
+    } else {
+        assert_eq!(
+            h264_args,
+            vec!["-c:v", "libx264", "-crf", "18", "-preset", "veryfast"]
+        );
+        assert_eq!(
+            h264_vt_args,
+            vec!["-c:v", "libx264", "-crf", "17", "-preset", "veryfast"]
+        );
+        assert_eq!(report.hw_encoder, None);
+    }
+
+    let hevc_args = build_video_encode_args(ffmpeg, "hevc", 20);
+    let hevc_vt_args = build_video_encode_args(ffmpeg, "hevc_videotoolbox", 20);
+    if has_hevc_vt && !disabled {
+        let expected = vec![
+            "-c:v",
+            "hevc_videotoolbox",
+            "-q:v",
+            "72",
+            "-tag:v",
+            "hvc1",
+            "-allow_sw",
+            "1",
+        ];
+        assert_eq!(hevc_args, expected);
+        assert_eq!(hevc_vt_args, expected);
+    } else {
+        let expected = vec![
+            "-c:v", "libx265", "-crf", "20", "-preset", "veryfast", "-tag:v", "hvc1",
+        ];
+        assert_eq!(hevc_args, expected);
+        assert_eq!(hevc_vt_args, expected);
+    }
+
+    let dec_args = build_hwaccel_decode_args(ffmpeg);
+    if detect_videotoolbox_hwaccel(ffmpeg) && !disabled {
+        assert_eq!(dec_args, vec!["-hwaccel", "videotoolbox"]);
+    } else {
+        assert!(dec_args.is_empty());
+    }
 }

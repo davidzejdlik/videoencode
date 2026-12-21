@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from .hwaccel import build_hwaccel_decode_args, build_video_encode_args
 from .presets import EncodeConfig
 from .rs_codec import RSUncorrectableError, rs_decode_block, rs_encode_block
 from .stego_envelope import (
@@ -1003,6 +1004,7 @@ def encode_perceptual_file(
         "-hide_banner",
         "-loglevel",
         "error",
+        *build_hwaccel_decode_args(ffmpeg),
         "-i",
         str(cover),
         "-map",
@@ -1037,12 +1039,7 @@ def encode_perceptual_file(
         "0:v:0",
         "-map",
         "1:a?",
-        "-c:v",
-        "libx264",
-        "-crf",
-        str(resolved_crf),
-        "-preset",
-        "veryfast",
+        *build_video_encode_args(ffmpeg, config.vcodec, resolved_crf),
         "-pix_fmt",
         "yuv420p",
         "-color_range",
@@ -1267,6 +1264,7 @@ def _open_perceptual_y_reader(ffmpeg: str, video_path: Path) -> subprocess.Popen
         "-hide_banner",
         "-loglevel",
         "error",
+        *build_hwaccel_decode_args(ffmpeg),
         "-i",
         str(video_path),
         "-map",

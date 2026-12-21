@@ -24,7 +24,9 @@ use crate::stego_envelope::{
     atomic_write_bytes, derive_channel_seed, pack_envelope, sanitize_output_filename,
     unpack_envelope,
 };
-use crate::tools::{configure_hidden, require_tool};
+use crate::tools::{
+    build_hwaccel_decode_args, build_video_encode_args, configure_hidden, require_tool,
+};
 
 pub const STG_FRAME_MAGIC: &[u8; 4] = b"VSTG";
 pub const STG_FRAME_VERSION: u8 = 1;
@@ -846,7 +848,9 @@ pub fn encode_perceptual_file(
 
     let mut reader_cmd = Command::new(&ffmpeg);
     reader_cmd
-        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(build_hwaccel_decode_args(&ffmpeg))
+        .arg("-i")
         .arg(cover_path)
         .args([
             "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1",
@@ -855,6 +859,7 @@ pub fn encode_perceptual_file(
         .stderr(Stdio::piped());
     configure_hidden(&mut reader_cmd);
 
+    let vcodec_args = build_video_encode_args(&ffmpeg, &config.vcodec, resolved_crf);
     let mut writer_cmd = Command::new(&ffmpeg);
     writer_cmd
         .args([
@@ -878,17 +883,9 @@ pub fn encode_perceptual_file(
             "-i",
         ])
         .arg(cover_path)
+        .args(["-map", "0:v:0", "-map", "1:a?"])
+        .args(&vcodec_args)
         .args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a?",
-            "-c:v",
-            "libx264",
-            "-crf",
-            &resolved_crf.to_string(),
-            "-preset",
-            "veryfast",
             "-pix_fmt",
             "yuv420p",
             "-color_range",
@@ -1130,7 +1127,9 @@ fn open_perceptual_y_reader<'a>(
     cancel: Option<&'a CancelToken>,
 ) -> Result<(ChildGuard<'a>, ChildStdout, thread::JoinHandle<()>)> {
     let mut cmd = Command::new(ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
+    cmd.args(["-hide_banner", "-loglevel", "error"])
+        .args(build_hwaccel_decode_args(ffmpeg))
+        .arg("-i")
         .arg(video_path)
         .args([
             "-map",

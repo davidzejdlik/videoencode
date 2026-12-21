@@ -120,7 +120,7 @@ final class CLIRunner {
                 process.executableURL = URL(fileURLWithPath: pythonPath)
                 process.arguments = [scriptURL.path] + arguments
                 process.environment = env
-                process.currentDirectoryURL = scriptURL.deletingLastPathComponent()
+                process.currentDirectoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? FileManager.default.homeDirectoryForCurrentUser
 
                 let stdoutPipe = Pipe()
                 let stderrPipe = Pipe()

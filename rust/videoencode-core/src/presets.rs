@@ -24,7 +24,14 @@ pub const PRESET_NAMES: &[&str] = &[
 pub const SUPPORTED_PIX_FMTS: &[&str] = &["rgb24", "bgr24", "rgba", "rgb48le", "rgba64le"];
 pub const SUPPORTED_PCM_FMTS: &[&str] = &["s16le", "s24le", "s32le"];
 pub const SUPPORTED_CONTAINERS: &[&str] = &["nut", "matroska", "mp4"];
-pub const SUPPORTED_VCODECS: &[&str] = &["rawvideo", "ffv1", "libx264", "hevc"];
+pub const SUPPORTED_VCODECS: &[&str] = &[
+    "rawvideo",
+    "ffv1",
+    "libx264",
+    "hevc",
+    "h264_videotoolbox",
+    "hevc_videotoolbox",
+];
 pub const SUPPORTED_MODES: &[&str] = &["raw", "youtube", "stego-sei", "stego-perceptual"];
 
 pub fn pix_fmt_bpp(pix_fmt: &str) -> Option<u64> {
