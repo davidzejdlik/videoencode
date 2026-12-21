@@ -1,0 +1,24 @@
+[package]
+name = "videoencode-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform desktop GUI for videoencode"
+
+[[bin]]
+name = "videoencode-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+videoencode-core = { path = "../videoencode-core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = "0.15"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

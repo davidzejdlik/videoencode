@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=VideoEncode
+Comment=Lossless video packer, YouTube-resilient encoder & video steganography
+Exec=videoencode-gui
+Icon=videoencode
+Categories=AudioVideo;Utility;
+Terminal=false
+StartupNotify=true

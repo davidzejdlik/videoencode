@@ -1,0 +1,271 @@
+name: Release (Draft)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "feat/rust-desktop-app"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RELEASE_VERSION: v0.1.0
+
+jobs:
+  build-windows:
+    name: Build & Smoke Test Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Build release CLI and GUI
+        working-directory: rust
+        run: |
+          cargo build --release -p videoencode-cli
+          cargo build --release -p videoencode-gui
+
+      - name: Stage and package Windows portable archive
+        shell: pwsh
+        run: |
+          $pkgName = "videoencode-$env:RELEASE_VERSION-windows-x86_64"
+          $stageRoot = Join-Path $env:RUNNER_TEMP "stage-win"
+          $pkgDir = Join-Path $stageRoot $pkgName
+          if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+
+          Copy-Item "rust\target\release\videoencode-gui.exe" (Join-Path $pkgDir "videoencode-gui.exe")
+          Copy-Item "rust\target\release\videoencode.exe" (Join-Path $pkgDir "videoencode.exe")
+          Copy-Item "assets\icons\videoencode.ico" (Join-Path $pkgDir "videoencode.ico")
+          Copy-Item "README.md" (Join-Path $pkgDir "README.md")
+
+          $forbidden = Get-ChildItem -Recurse -File $pkgDir | Where-Object {
+            $_.Name -match '^(ffmpeg|ffprobe|yt-dlp)(\.exe)?$'
+          }
+          if ($forbidden) {
+            Write-Error "Forbidden external binary found inside staged archive: $($forbidden.FullName -join ', ')"
+            exit 1
+          }
+
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          $zipPath = Join-Path (Get-Location) "dist\videoencode-windows-x86_64.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path $pkgDir -DestinationPath $zipPath -Force
+
+      - name: Verify extracted Windows archive & run smoke tests
+        shell: pwsh
+        run: |
+          $pkgName = "videoencode-$env:RELEASE_VERSION-windows-x86_64"
+          $extractDir = Join-Path $env:RUNNER_TEMP "verify-win"
+          if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+
+          Expand-Archive -Path "dist\videoencode-windows-x86_64.zip" -DestinationPath $extractDir -Force
+
+          $pkgDir = Join-Path $extractDir $pkgName
+          $expectedFiles = @(
+            "videoencode-gui.exe",
+            "videoencode.exe",
+            "videoencode.ico",
+            "README.md"
+          )
+          foreach ($f in $expectedFiles) {
+            if (-not (Test-Path (Join-Path $pkgDir $f))) {
+              Write-Error "Missing expected file in extracted Windows archive: $f"
+              exit 1
+            }
+          }
+
+          $forbidden = Get-ChildItem -Recurse -File $extractDir | Where-Object {
+            $_.Name -match '^(ffmpeg|ffprobe|yt-dlp)(\.exe)?$'
+          }
+          if ($forbidden) {
+            Write-Error "Forbidden external binary found in extracted archive: $($forbidden.FullName -join ', ')"
+            exit 1
+          }
+
+          Push-Location $pkgDir
+          try {
+            .\videoencode.exe --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            .\videoencode.exe capacity --preset youtube --json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $proc = Start-Process -FilePath ".\videoencode-gui.exe" -ArgumentList "--smoke-test" -NoNewWindow -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
+          }
+          finally {
+            Pop-Location
+          }
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: videoencode-windows-x86_64
+          path: dist/videoencode-windows-x86_64.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Build & Smoke Test Linux (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI runtime libs for runner smoke test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            xvfb \
+            libgl1 \
+            libegl1 \
+            libgl1-mesa-dri \
+            libxkbcommon0 \
+            libxkbcommon-x11-0 \
+            libxcursor1 \
+            libxi6 \
+            libxrandr2
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Build release CLI and GUI
+        working-directory: rust
+        run: |
+          cargo build --release -p videoencode-cli
+          cargo build --release -p videoencode-gui
+
+      - name: Stage and package Linux portable archive
+        run: |
+          pkg_name="videoencode-${RELEASE_VERSION}-linux-x86_64"
+          stage_root="${RUNNER_TEMP}/stage-linux"
+          pkg_dir="${stage_root}/${pkg_name}"
+          rm -rf "${stage_root}"
+          mkdir -p \
+            "${pkg_dir}/share/applications" \
+            "${pkg_dir}/share/icons/hicolor/scalable/apps" \
+            "${pkg_dir}/share/icons/hicolor/512x512/apps"
+
+          install -m 755 rust/target/release/videoencode-gui "${pkg_dir}/videoencode-gui"
+          install -m 755 rust/target/release/videoencode "${pkg_dir}/videoencode"
+          install -m 644 assets/linux/videoencode.desktop "${pkg_dir}/videoencode.desktop"
+          install -m 644 README.md "${pkg_dir}/README.md"
+          install -m 644 assets/linux/videoencode.desktop "${pkg_dir}/share/applications/videoencode.desktop"
+          install -m 644 assets/icons/videoencode.svg "${pkg_dir}/share/icons/hicolor/scalable/apps/videoencode.svg"
+          install -m 644 assets/icons/videoencode.png "${pkg_dir}/share/icons/hicolor/512x512/apps/videoencode.png"
+
+          if find "${pkg_dir}" -type f \( -name "ffmpeg*" -o -name "ffprobe*" -o -name "yt-dlp*" \) | grep -q .; then
+            echo "Error: forbidden external binary found inside staged Linux archive" >&2
+            find "${pkg_dir}" -type f
+            exit 1
+          fi
+
+          mkdir -p dist
+          tar -C "${stage_root}" -czf "dist/videoencode-linux-x86_64.tar.gz" "${pkg_name}"
+
+      - name: Verify extracted Linux archive & run smoke tests
+        run: |
+          pkg_name="videoencode-${RELEASE_VERSION}-linux-x86_64"
+          extract_dir="${RUNNER_TEMP}/verify-linux"
+          rm -rf "${extract_dir}"
+          mkdir -p "${extract_dir}"
+          tar -xzf "dist/videoencode-linux-x86_64.tar.gz" -C "${extract_dir}"
+
+          pkg_dir="${extract_dir}/${pkg_name}"
+          for rel in \
+            "videoencode-gui" \
+            "videoencode" \
+            "videoencode.desktop" \
+            "README.md" \
+            "share/applications/videoencode.desktop" \
+            "share/icons/hicolor/scalable/apps/videoencode.svg" \
+            "share/icons/hicolor/512x512/apps/videoencode.png"
+          do
+            if [ ! -f "${pkg_dir}/${rel}" ]; then
+              echo "Missing expected file in extracted Linux archive: ${rel}" >&2
+              exit 1
+            fi
+          done
+
+          if find "${extract_dir}" -type f \( -name "ffmpeg*" -o -name "ffprobe*" -o -name "yt-dlp*" \) | grep -q .; then
+            echo "Error: forbidden external binary found in extracted Linux archive" >&2
+            exit 1
+          fi
+
+          cd "${pkg_dir}"
+          ./videoencode --version
+          ./videoencode capacity --preset youtube --json
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ./videoencode-gui --smoke-test
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: videoencode-linux-x86_64
+          path: dist/videoencode-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Create or Update Draft GitHub Release
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create or update draft release v0.1.0-draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la artifacts
+          cat <<'EOF' > release-notes.md
+          ## VideoEncode v0.1.0 (Draft)
+
+          Portable native Rust CLI (`videoencode`) and desktop GUI (`videoencode-gui`) builds for Windows and Linux.
+
+          ### Included Archives
+          - `videoencode-windows-x86_64.zip`: Windows x86_64 portable archive (`videoencode-gui.exe`, `videoencode.exe`, `videoencode.ico`, `README.md`)
+          - `videoencode-linux-x86_64.tar.gz`: Linux x86_64 portable archive (`videoencode-gui`, `videoencode`, `videoencode.desktop`, `README.md`, `share/applications/`, `share/icons/hicolor/`)
+
+          ### External Requirements
+          `ffmpeg`, `ffprobe`, and optional `yt-dlp` are **not** bundled; please ensure `ffmpeg` and `ffprobe` (plus `yt-dlp` for YouTube URL decoding/inspection) are installed on your `PATH`.
+          EOF
+
+          if gh release view v0.1.0-draft >/dev/null 2>&1; then
+            gh release edit v0.1.0-draft \
+              --draft \
+              --target "${{ github.sha }}" \
+              --title "VideoEncode v0.1.0 (Draft)" \
+              --notes-file release-notes.md
+            gh release upload v0.1.0-draft \
+              artifacts/videoencode-windows-x86_64.zip \
+              artifacts/videoencode-linux-x86_64.tar.gz \
+              --clobber
+          else
+            gh release create v0.1.0-draft \
+              artifacts/videoencode-windows-x86_64.zip \
+              artifacts/videoencode-linux-x86_64.tar.gz \
+              --draft \
+              --target "${{ github.sha }}" \
+              --title "VideoEncode v0.1.0 (Draft)" \
+              --notes-file release-notes.md
+          fi
