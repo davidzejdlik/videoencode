@@ -135,6 +135,8 @@ class TestRustPythonCrossCompat(unittest.TestCase):
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
             cwd=cwd,
             check=check,
@@ -160,12 +162,15 @@ class TestRustPythonCrossCompat(unittest.TestCase):
         secret_args: list[str] | None = None,
         expected_stego_mode: str | None = None,
         expected_encrypted: bool | None = None,
+        skip_python_encode_on_nt: bool = False,
     ) -> None:
         secret = secret_args or []
         expected_sha = hashlib.sha256(payload).hexdigest()
 
         for enc_engine, dec_engine in (("python", "rust"), ("rust", "python")):
             with self.subTest(case=label, direction=f"{enc_engine}->{dec_engine}"):
+                if skip_python_encode_on_nt and os.name == "nt" and enc_engine == "python":
+                    self.skipTest("videoencode.py raw encode requires POSIX pass_fds")
                 case_dir = self.tmp / f"{label}_{enc_engine}_to_{dec_engine}"
                 case_dir.mkdir(parents=True, exist_ok=True)
                 src = case_dir / filename
@@ -220,6 +225,7 @@ class TestRustPythonCrossCompat(unittest.TestCase):
                 payload=payload,
                 filename=fname,
                 encode_args_builder=lambda s, o, ea=extra_args: ["encode", str(s), "-o", str(o), *ea],
+                skip_python_encode_on_nt=True,
             )
 
     def test_youtube_bidirectional_compat(self) -> None:

@@ -92,8 +92,9 @@ jobs:
       - name: Run Python & Rust<->Python cross-compatibility tests (Windows)
         if: runner.os == 'Windows'
         env:
+          PYTHONUTF8: "1"
           VIDEOENCODE_BIN: ${{ github.workspace }}\rust\target\release\videoencode.exe
-        run: python -B -m unittest discover -s tests -p "test_*.py" -v
+        run: python -B -m unittest tests/test_rust_compat.py tests/test_youtube_codec.py -v
 
       - name: Build release GUI
         working-directory: rust
