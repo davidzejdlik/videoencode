@@ -739,9 +739,11 @@ mod win_pipe {
         CloseHandle, GetLastError, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED,
         HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
+    use windows_sys::Win32::Storage::FileSystem::{
+        WriteFile, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_OUTBOUND, SYNCHRONIZE,
+    };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, PIPE_ACCESS_OUTBOUND, PIPE_READMODE_BYTE,
-        PIPE_TYPE_BYTE, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
     use windows_sys::Win32::System::Threading::{
         CreateEventW, OpenProcess, ResetEvent, WaitForSingleObject,
@@ -752,8 +754,6 @@ mod win_pipe {
     use crate::progress::{check_cancel, CancelToken};
 
     static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
-    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
-    const SYNCHRONIZE: u32 = 0x0010_0000;
 
     unsafe fn cancel_and_wait_overlapped(handle: HANDLE, ov: &mut OVERLAPPED) {
         CancelIoEx(handle, ov);
@@ -921,7 +921,6 @@ mod win_pipe {
 
     impl io::Write for WinNamedPipeWriter {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            use windows_sys::Win32::Storage::FileSystem::WriteFile;
             if buf.is_empty() {
                 return Ok(0);
             }

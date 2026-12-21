@@ -15,7 +15,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 videoencode-core = { path = "../videoencode-core" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rfd = "0.15"
