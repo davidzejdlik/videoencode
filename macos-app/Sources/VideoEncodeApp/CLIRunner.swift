@@ -51,6 +51,16 @@ final class CLIRunner {
         }
     }
 
+    func locateBundledNativeCLI() -> URL? {
+        let fm = FileManager.default
+        let candidate = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/MacOS/videoencode")
+        if fm.isExecutableFile(atPath: candidate.path) {
+            return candidate
+        }
+        return nil
+    }
+
     func locateScript() throws -> URL {
         let fm = FileManager.default
 
@@ -110,15 +120,25 @@ final class CLIRunner {
         onProgress: ((CLIProgressEvent) -> Void)? = nil,
         onLogLine: ((String) -> Void)? = nil
     ) async throws -> Data {
-        let scriptURL = try locateScript()
-        let pythonPath = try locatePython()
+        let nativeCLI = locateBundledNativeCLI()
+        let executableURL: URL
+        let processArgs: [String]
+        if let nativeCLI {
+            executableURL = nativeCLI
+            processArgs = arguments
+        } else {
+            let scriptURL = try locateScript()
+            let pythonPath = try locatePython()
+            executableURL = URL(fileURLWithPath: pythonPath)
+            processArgs = [scriptURL.path] + arguments
+        }
         let env = buildEnvironment()
 
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
-                process.executableURL = URL(fileURLWithPath: pythonPath)
-                process.arguments = [scriptURL.path] + arguments
+                process.executableURL = executableURL
+                process.arguments = processArgs
                 process.environment = env
                 process.currentDirectoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? FileManager.default.homeDirectoryForCurrentUser
 

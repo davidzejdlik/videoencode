@@ -434,7 +434,7 @@ struct ContentView: View {
                             }
                         }
                         Section("Cover Video Steganography") {
-                            ForEach([PresetOption.stegoSei, .stegoHigh, .stegoBalanced, .stegoRobust]) { option in
+                            ForEach([PresetOption.stegoSei, .stegoStealth, .stegoHigh, .stegoBalanced, .stegoRobust]) { option in
                                 Text(option.title).tag(option)
                             }
                         }

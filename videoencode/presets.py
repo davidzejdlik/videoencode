@@ -63,6 +63,7 @@ class EncodeConfig:
     bits_per_block: int = 0
     qim_delta: int = 0
     crf: int = 18
+    smooth: bool = False
 
     def validate(self) -> None:
         if self.mode not in SUPPORTED_MODES:
@@ -393,6 +394,26 @@ PRESETS: dict[str, EncodeConfig] = {
         qim_delta=30,
         crf=18,
     ),
+    "stego-stealth": EncodeConfig(
+        width=1920,
+        height=1080,
+        fps=30,
+        pix_fmt="yuv420p",
+        vcodec="libx264",
+        container="mp4",
+        sample_rate=48000,
+        channels=2,
+        pcm_fmt="s16le",
+        acodec="copy",
+        mode="stego-perceptual",
+        block_size=16,
+        rs_nsym=96,
+        min_frames=1,
+        bits_per_block=2,
+        qim_delta=12,
+        crf=16,
+        smooth=True,
+    ),
 }
 
 
@@ -415,6 +436,7 @@ def build_config(
     bits_per_block: int | None = None,
     qim_delta: int | None = None,
     crf: int | None = None,
+    smooth: bool | None = None,
 ) -> EncodeConfig:
     if preset not in PRESETS:
         raise ValueError(f"Unknown preset {preset!r}. Available: {sorted(PRESETS)}")
@@ -447,6 +469,7 @@ def build_config(
         bits_per_block=bits_per_block if bits_per_block is not None else base.bits_per_block,
         qim_delta=qim_delta if qim_delta is not None else base.qim_delta,
         crf=crf if crf is not None else base.crf,
+        smooth=smooth if smooth is not None else base.smooth,
     )
     cfg.validate()
     return cfg

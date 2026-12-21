@@ -392,6 +392,56 @@ class TestStegoPerceptual(unittest.TestCase):
         self.assertEqual(out.read_bytes(), payload)
         self.assertEqual(dec["sha256_hex"], expected_sha)
 
+    def test_perceptual_stealth_high_psnr_and_reencode_survival(self) -> None:
+        payload = os.urandom(1_800)
+        expected_sha = hashlib.sha256(payload).hexdigest()
+        src = self.tmp / "stealth.bin"
+        src.write_bytes(payload)
+        stego = self.tmp / "stego_stealth.mp4"
+        reenc22 = self.tmp / "stego_stealth_crf22.mp4"
+        reenc24 = self.tmp / "stego_stealth_crf24.mp4"
+        out = self.tmp / "stealth_out.bin"
+
+        encode_perceptual_file(src, self.cover, stego, PRESETS["stego-stealth"], password="stealth-key", repeats=3)
+        psnr = _measure_psnr_y(self.cover, stego)
+        self.assertGreaterEqual(psnr, 38.0)
+
+        # Direct roundtrip
+        dec_direct = decode_perceptual_video(stego, out, password="stealth-key", force=True)
+        self.assertEqual(out.read_bytes(), payload)
+        self.assertEqual(dec_direct["sha256_hex"], expected_sha)
+        self.assertEqual(dec_direct["stego_mode"], "stego-stealth")
+
+        # CRF 22 re-encode survival
+        subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-i", str(stego), "-map_metadata", "-1",
+                "-c:v", "libx264", "-crf", "22", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "96k", "-y", str(reenc22),
+            ],
+            check=True,
+        )
+        out22 = self.tmp / "stealth_out22.bin"
+        dec22 = decode_perceptual_video(reenc22, out22, password="stealth-key", force=True)
+        self.assertEqual(out22.read_bytes(), payload)
+        self.assertEqual(dec22["sha256_hex"], expected_sha)
+
+        # CRF 24 re-encode survival (exercises multi-frame soft-combining)
+        subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-i", str(stego), "-map_metadata", "-1",
+                "-c:v", "libx264", "-crf", "24", "-pix_fmt", "yuv420p",
+                "-an", "-y", str(reenc24),
+            ],
+            check=True,
+        )
+        out24 = self.tmp / "stealth_out24.bin"
+        dec24 = decode_perceptual_video(reenc24, out24, password="stealth-key", force=True)
+        self.assertEqual(out24.read_bytes(), payload)
+        self.assertEqual(dec24["sha256_hex"], expected_sha)
+
 
 class TestStegoCLI(unittest.TestCase):
     def setUp(self) -> None:

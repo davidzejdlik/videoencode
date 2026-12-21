@@ -19,6 +19,7 @@ pub const PRESET_NAMES: &[&str] = &[
     "stego-high",
     "stego-balanced",
     "stego-robust",
+    "stego-stealth",
 ];
 
 pub const SUPPORTED_PIX_FMTS: &[&str] = &["rgb24", "bgr24", "rgba", "rgb48le", "rgba64le"];
@@ -90,6 +91,8 @@ pub struct EncodeConfig {
     pub bits_per_block: u32,
     pub qim_delta: u32,
     pub crf: u32,
+    #[serde(default)]
+    pub smooth: bool,
 }
 
 impl EncodeConfig {
@@ -360,6 +363,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 0,
             qim_delta: 0,
             crf: 18,
+            smooth: false,
         },
         "8k-max" => EncodeConfig {
             width: 7680,
@@ -379,6 +383,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 0,
             qim_delta: 0,
             crf: 18,
+            smooth: false,
         },
         "1080p-raw" => EncodeConfig {
             width: 1920,
@@ -398,6 +403,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 0,
             qim_delta: 0,
             crf: 18,
+            smooth: false,
         },
         "mkv-lossless" => EncodeConfig {
             width: 3840,
@@ -417,6 +423,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 0,
             qim_delta: 0,
             crf: 18,
+            smooth: false,
         },
         "playable" => EncodeConfig {
             width: 1920,
@@ -436,6 +443,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 0,
             qim_delta: 0,
             crf: 18,
+            smooth: false,
         },
         "youtube" => EncodeConfig {
             width: 1920,
@@ -455,6 +463,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 0,
             qim_delta: 0,
             crf: 18,
+            smooth: false,
         },
         "youtube-4k" => EncodeConfig {
             width: 3840,
@@ -474,6 +483,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 0,
             qim_delta: 0,
             crf: 18,
+            smooth: false,
         },
         "youtube-safe" => EncodeConfig {
             width: 1920,
@@ -493,6 +503,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 0,
             qim_delta: 0,
             crf: 18,
+            smooth: false,
         },
         "stego-sei" => EncodeConfig {
             width: 1920,
@@ -512,6 +523,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 0,
             qim_delta: 0,
             crf: 18,
+            smooth: false,
         },
         "stego-high" => EncodeConfig {
             width: 1920,
@@ -531,6 +543,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 3,
             qim_delta: 22,
             crf: 17,
+            smooth: false,
         },
         "stego-balanced" => EncodeConfig {
             width: 1920,
@@ -550,6 +563,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 3,
             qim_delta: 24,
             crf: 18,
+            smooth: false,
         },
         "stego-robust" => EncodeConfig {
             width: 1920,
@@ -569,6 +583,27 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             bits_per_block: 2,
             qim_delta: 30,
             crf: 18,
+            smooth: false,
+        },
+        "stego-stealth" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "s16le".into(),
+            acodec: "copy".into(),
+            mode: "stego-perceptual".into(),
+            block_size: 16,
+            rs_nsym: 96,
+            min_frames: 1,
+            bits_per_block: 2,
+            qim_delta: 12,
+            crf: 16,
+            smooth: true,
         },
         _ => {
             return Err(CoreError::InvalidInput(format!(
@@ -598,6 +633,7 @@ pub struct ConfigOverrides {
     pub bits_per_block: Option<u32>,
     pub qim_delta: Option<u32>,
     pub crf: Option<u32>,
+    pub smooth: Option<bool>,
 }
 
 pub fn build_config(preset: &str, ov: ConfigOverrides) -> Result<EncodeConfig> {
@@ -638,6 +674,7 @@ pub fn build_config(preset: &str, ov: ConfigOverrides) -> Result<EncodeConfig> {
         bits_per_block: ov.bits_per_block.unwrap_or(base.bits_per_block),
         qim_delta: ov.qim_delta.unwrap_or(base.qim_delta),
         crf: ov.crf.unwrap_or(base.crf),
+        smooth: ov.smooth.unwrap_or(base.smooth),
     };
     cfg.validate()?;
     Ok(cfg)

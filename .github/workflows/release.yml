@@ -220,9 +220,49 @@ jobs:
           path: dist/videoencode-linux-x86_64.tar.gz
           if-no-files-found: error
 
+  build-macos:
+    name: Build & Smoke Test macOS (arm64 DMG)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Build & package macOS VideoEncode.app DMG
+        run: |
+          chmod +x macos-app/build-app.sh macos-app/build-dmg.sh
+          ./macos-app/build-dmg.sh
+          ls -lh dist/videoencode-macos-arm64.dmg
+
+      - name: Verify mounted DMG contents
+        run: |
+          MOUNT_DIR="$(mktemp -d)"
+          hdiutil attach dist/videoencode-macos-arm64.dmg -mountpoint "$MOUNT_DIR" -nobrowse -readonly
+          trap 'hdiutil detach "$MOUNT_DIR" -quiet || true; rm -rf "$MOUNT_DIR"' EXIT
+          test -d "$MOUNT_DIR/VideoEncode.app"
+          test -x "$MOUNT_DIR/VideoEncode.app/Contents/MacOS/VideoEncodeApp"
+          test -x "$MOUNT_DIR/VideoEncode.app/Contents/MacOS/videoencode"
+          test -L "$MOUNT_DIR/Applications"
+          "$MOUNT_DIR/VideoEncode.app/Contents/MacOS/videoencode" --version
+          "$MOUNT_DIR/VideoEncode.app/Contents/MacOS/videoencode" capacity --preset stego-stealth --json
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: videoencode-macos-arm64
+          path: dist/videoencode-macos-arm64.dmg
+          if-no-files-found: error
+
   release:
     name: Create or Update Draft GitHub Release
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts
@@ -240,11 +280,12 @@ jobs:
           cat <<'EOF' > release-notes.md
           ## VideoEncode v0.1.0 (Draft)
 
-          Portable native Rust CLI (`videoencode`) and desktop GUI (`videoencode-gui`) builds for Windows and Linux.
+          Portable native Rust CLI (`videoencode`), Windows/Linux desktop GUI (`videoencode-gui`), and macOS SwiftUI app (`VideoEncode.app` bundling the native Rust CLI) builds.
 
           ### Included Archives
           - `videoencode-windows-x86_64.zip`: Windows x86_64 portable archive (`videoencode-gui.exe`, `videoencode.exe`, `videoencode.ico`, `README.md`)
           - `videoencode-linux-x86_64.tar.gz`: Linux x86_64 portable archive (`videoencode-gui`, `videoencode`, `videoencode.desktop`, `README.md`, `share/applications/`, `share/icons/hicolor/`)
+          - `videoencode-macos-arm64.dmg`: macOS Apple Silicon disk image (`VideoEncode.app` with bundled native `videoencode` CLI, icon, ad-hoc signed, drag to `Applications`)
 
           ### External Requirements
           `ffmpeg`, `ffprobe`, and optional `yt-dlp` are **not** bundled; please ensure `ffmpeg` and `ffprobe` (plus `yt-dlp` for YouTube URL decoding/inspection) are installed on your `PATH`.
@@ -259,11 +300,13 @@ jobs:
             gh release upload v0.1.0-draft \
               artifacts/videoencode-windows-x86_64.zip \
               artifacts/videoencode-linux-x86_64.tar.gz \
+              artifacts/videoencode-macos-arm64.dmg \
               --clobber
           else
             gh release create v0.1.0-draft \
               artifacts/videoencode-windows-x86_64.zip \
               artifacts/videoencode-linux-x86_64.tar.gz \
+              artifacts/videoencode-macos-arm64.dmg \
               --draft \
               --target "${{ github.sha }}" \
               --title "VideoEncode v0.1.0 (Draft)" \

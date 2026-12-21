@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::f64::consts::{PI, TAU};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -44,6 +45,7 @@ pub struct StegoProfile {
     pub qim_delta: u32,
     pub rs_nsym: u32,
     pub default_crf: u32,
+    pub smooth: bool,
 }
 
 impl StegoProfile {
@@ -60,6 +62,7 @@ pub const STEGO_HIGH: StegoProfile = StegoProfile {
     qim_delta: 22,
     rs_nsym: 48,
     default_crf: 17,
+    smooth: false,
 };
 
 pub const STEGO_BALANCED: StegoProfile = StegoProfile {
@@ -70,6 +73,7 @@ pub const STEGO_BALANCED: StegoProfile = StegoProfile {
     qim_delta: 24,
     rs_nsym: 64,
     default_crf: 18,
+    smooth: false,
 };
 
 pub const STEGO_ROBUST: StegoProfile = StegoProfile {
@@ -80,9 +84,22 @@ pub const STEGO_ROBUST: StegoProfile = StegoProfile {
     qim_delta: 30,
     rs_nsym: 92,
     default_crf: 18,
+    smooth: false,
 };
 
-pub const PROFILE_ORDER: &[StegoProfile] = &[STEGO_BALANCED, STEGO_HIGH, STEGO_ROBUST];
+pub const STEGO_STEALTH: StegoProfile = StegoProfile {
+    name: "stego-stealth",
+    profile_id: 4,
+    block_size: 16,
+    bits_per_block: 2,
+    qim_delta: 12,
+    rs_nsym: 96,
+    default_crf: 16,
+    smooth: true,
+};
+
+pub const PROFILE_ORDER: &[StegoProfile] =
+    &[STEGO_BALANCED, STEGO_STEALTH, STEGO_HIGH, STEGO_ROBUST];
 
 #[derive(Debug, Clone, Copy)]
 pub struct StegoFrameGeometry {
@@ -417,12 +434,368 @@ fn apply_quadrant_delta(plane: &mut [u8], base: usize, width: usize, half: usize
     }
 }
 
+struct SmoothBasis {
+    w1: Vec<f64>,
+    w2: Vec<f64>,
+    inv_norm: f64,
+}
+
+impl SmoothBasis {
+    fn new(bs: usize) -> Self {
+        let bs_f = bs as f64;
+        let w1: Vec<f64> = (0..bs)
+            .map(|i| (PI * (i as f64 + 0.5) / bs_f).sin())
+            .collect();
+        let w2: Vec<f64> = (0..bs)
+            .map(|i| (TAU * (i as f64 + 0.5) / bs_f).sin())
+            .collect();
+        let norm1: f64 = w1.iter().map(|v| v * v).sum();
+        let norm2: f64 = w2.iter().map(|v| v * v).sum();
+        Self {
+            w1,
+            w2,
+            inv_norm: 1.0 / (norm1 * norm2),
+        }
+    }
+
+    fn new_16() -> ([f64; 16], [f64; 16], f64) {
+        let mut w1 = [0.0f64; 16];
+        let mut w2 = [0.0f64; 16];
+        let mut n1 = 0.0f64;
+        let mut n2 = 0.0f64;
+        for i in 0..16 {
+            let x = i as f64 + 0.5;
+            let a = (PI * x / 16.0).sin();
+            let b = (TAU * x / 16.0).sin();
+            w1[i] = a;
+            w2[i] = b;
+            n1 += a * a;
+            n2 += b * b;
+        }
+        (w1, w2, 1.0 / (n1 * n2))
+    }
+}
+
+#[inline]
+fn dot16(row: &[u8], w: &[f64; 16]) -> f64 {
+    let mut acc = 0.0f64;
+    for c in 0..16 {
+        acc += f64::from(row[c]) * w[c];
+    }
+    acc
+}
+
+pub fn embed_bytes_smooth_in_y_plane(
+    y_plane: &[u8],
+    packet_bytes: &[u8],
+    geom: &StegoFrameGeometry,
+    plan: &BlockPlan,
+) -> Vec<u8> {
+    let mut out = y_plane.to_vec();
+    let width = geom.width as usize;
+    let bs = geom.bs;
+    let delta = f64::from(geom.profile.qim_delta);
+    let inv_delta = 1.0 / delta;
+    let half_delta = delta * 0.5;
+    let total_bits = packet_bytes.len() * 8;
+    let mut bit_pos = 0usize;
+    let get_bit = |bp: usize| -> u8 { (packet_bytes[bp >> 3] >> (7 - (bp & 7))) & 1 };
+    let tv_min_f = f64::from(TV_MIN);
+    let tv_max_f = f64::from(TV_MAX);
+
+    if bs == 16 {
+        let (w1, w2, inv_norm) = SmoothBasis::new_16();
+        let mut after_buf = [0.0f64; 256];
+        for &base in &plan.block_offsets {
+            if bit_pos >= total_bits {
+                break;
+            }
+            let mut ph_sum = 0.0f64;
+            let mut pv_sum = 0.0f64;
+            let mut ro = base;
+            for r in 0..16 {
+                let row = &out[ro..ro + 16];
+                ph_sum += w1[r] * dot16(row, &w2);
+                pv_sum += w2[r] * dot16(row, &w1);
+                ro += width;
+            }
+            let ph = ph_sum * inv_norm;
+            let pv = pv_sum * inv_norm;
+
+            let off0 = plan.dithers[bit_pos]
+                + if get_bit(bit_pos) != 0 {
+                    half_delta
+                } else {
+                    0.0
+                };
+            let dh = ((ph - off0) * inv_delta).round_ties_even() * delta + off0 - ph;
+            bit_pos += 1;
+
+            let dv = if bit_pos < total_bits {
+                let off1 = plan.dithers[bit_pos]
+                    + if get_bit(bit_pos) != 0 {
+                        half_delta
+                    } else {
+                        0.0
+                    };
+                let val = ((pv - off1) * inv_delta).round_ties_even() * delta + off1 - pv;
+                bit_pos += 1;
+                val
+            } else {
+                0.0
+            };
+
+            if dh.abs() < 1e-6 && dv.abs() < 1e-6 {
+                continue;
+            }
+
+            let mut min_after = f64::INFINITY;
+            let mut max_after = f64::NEG_INFINITY;
+            let mut ro = base;
+            let mut idx = 0usize;
+            for r in 0..16 {
+                let a_h = dh * w1[r];
+                let a_v = dv * w2[r];
+                let row = &out[ro..ro + 16];
+                for c in 0..16 {
+                    let after = f64::from(row[c]) + (a_h * w2[c] + a_v * w1[c]);
+                    after_buf[idx] = after;
+                    if after < min_after {
+                        min_after = after;
+                    }
+                    if after > max_after {
+                        max_after = after;
+                    }
+                    idx += 1;
+                }
+                ro += width;
+            }
+
+            let dc = if min_after < tv_min_f {
+                (tv_min_f - min_after).ceil()
+            } else if max_after > tv_max_f {
+                -(max_after - tv_max_f).ceil()
+            } else {
+                0.0
+            };
+
+            let mut ro = base;
+            let mut idx = 0usize;
+            for _ in 0..16 {
+                let row = &mut out[ro..ro + 16];
+                for px in row.iter_mut() {
+                    let v = (after_buf[idx] + dc).round_ties_even() as i32;
+                    *px = v.clamp(TV_MIN, TV_MAX) as u8;
+                    idx += 1;
+                }
+                ro += width;
+            }
+        }
+        return out;
+    }
+
+    let basis = SmoothBasis::new(bs);
+    let mut after_buf = vec![0.0f64; bs * bs];
+    for &base in &plan.block_offsets {
+        if bit_pos >= total_bits {
+            break;
+        }
+        let mut ph_sum = 0.0f64;
+        let mut pv_sum = 0.0f64;
+        let mut ro = base;
+        for r in 0..bs {
+            let row = &out[ro..ro + bs];
+            let mut r_h = 0.0f64;
+            let mut r_v = 0.0f64;
+            for c in 0..bs {
+                let p = f64::from(row[c]);
+                r_h += p * basis.w2[c];
+                r_v += p * basis.w1[c];
+            }
+            ph_sum += basis.w1[r] * r_h;
+            pv_sum += basis.w2[r] * r_v;
+            ro += width;
+        }
+        let ph = ph_sum * basis.inv_norm;
+        let pv = pv_sum * basis.inv_norm;
+
+        let off0 = plan.dithers[bit_pos]
+            + if get_bit(bit_pos) != 0 {
+                half_delta
+            } else {
+                0.0
+            };
+        let dh = ((ph - off0) * inv_delta).round_ties_even() * delta + off0 - ph;
+        bit_pos += 1;
+
+        let dv = if bit_pos < total_bits {
+            let off1 = plan.dithers[bit_pos]
+                + if get_bit(bit_pos) != 0 {
+                    half_delta
+                } else {
+                    0.0
+                };
+            let val = ((pv - off1) * inv_delta).round_ties_even() * delta + off1 - pv;
+            bit_pos += 1;
+            val
+        } else {
+            0.0
+        };
+
+        if dh.abs() < 1e-6 && dv.abs() < 1e-6 {
+            continue;
+        }
+
+        let mut min_after = f64::INFINITY;
+        let mut max_after = f64::NEG_INFINITY;
+        let mut ro = base;
+        let mut idx = 0usize;
+        for r in 0..bs {
+            let a_h = dh * basis.w1[r];
+            let a_v = dv * basis.w2[r];
+            let row = &out[ro..ro + bs];
+            for c in 0..bs {
+                let after = f64::from(row[c]) + (a_h * basis.w2[c] + a_v * basis.w1[c]);
+                after_buf[idx] = after;
+                if after < min_after {
+                    min_after = after;
+                }
+                if after > max_after {
+                    max_after = after;
+                }
+                idx += 1;
+            }
+            ro += width;
+        }
+
+        let dc = if min_after < tv_min_f {
+            (tv_min_f - min_after).ceil()
+        } else if max_after > tv_max_f {
+            -(max_after - tv_max_f).ceil()
+        } else {
+            0.0
+        };
+
+        let mut ro = base;
+        let mut idx = 0usize;
+        for _ in 0..bs {
+            let row = &mut out[ro..ro + bs];
+            for px in row.iter_mut() {
+                let v = (after_buf[idx] + dc).round_ties_even() as i32;
+                *px = v.clamp(TV_MIN, TV_MAX) as u8;
+                idx += 1;
+            }
+            ro += width;
+        }
+    }
+    out
+}
+
+pub fn extract_phases_smooth_from_y_plane(
+    y_plane: &[u8],
+    geom: &StegoFrameGeometry,
+    plan: &BlockPlan,
+) -> Vec<f64> {
+    let width = geom.width as usize;
+    let bs = geom.bs;
+    let inv_delta = 1.0 / f64::from(geom.profile.qim_delta);
+    let total_bits = geom.rs_total_bytes * 8;
+    let mut phases = vec![0.0f64; total_bits];
+    let mut bit_pos = 0usize;
+
+    if bs == 16 {
+        let (w1, w2, inv_norm) = SmoothBasis::new_16();
+        let scale = inv_norm * inv_delta;
+        for &base in &plan.block_offsets {
+            if bit_pos >= total_bits {
+                break;
+            }
+            let mut ph_sum = 0.0f64;
+            let mut pv_sum = 0.0f64;
+            let mut ro = base;
+            for r in 0..16 {
+                let row = &y_plane[ro..ro + 16];
+                ph_sum += w1[r] * dot16(row, &w2);
+                pv_sum += w2[r] * dot16(row, &w1);
+                ro += width;
+            }
+            phases[bit_pos] = (ph_sum * scale - plan.norm_dithers[bit_pos]).rem_euclid(1.0);
+            bit_pos += 1;
+            if bit_pos < total_bits {
+                phases[bit_pos] = (pv_sum * scale - plan.norm_dithers[bit_pos]).rem_euclid(1.0);
+                bit_pos += 1;
+            }
+        }
+        return phases;
+    }
+
+    let basis = SmoothBasis::new(bs);
+    let scale = basis.inv_norm * inv_delta;
+    for &base in &plan.block_offsets {
+        if bit_pos >= total_bits {
+            break;
+        }
+        let mut ph_sum = 0.0f64;
+        let mut pv_sum = 0.0f64;
+        let mut ro = base;
+        for r in 0..bs {
+            let row = &y_plane[ro..ro + bs];
+            let mut r_h = 0.0f64;
+            let mut r_v = 0.0f64;
+            for c in 0..bs {
+                let p = f64::from(row[c]);
+                r_h += p * basis.w2[c];
+                r_v += p * basis.w1[c];
+            }
+            ph_sum += basis.w1[r] * r_h;
+            pv_sum += basis.w2[r] * r_v;
+            ro += width;
+        }
+        phases[bit_pos] = (ph_sum * scale - plan.norm_dithers[bit_pos]).rem_euclid(1.0);
+        bit_pos += 1;
+        if bit_pos < total_bits {
+            phases[bit_pos] = (pv_sum * scale - plan.norm_dithers[bit_pos]).rem_euclid(1.0);
+            bit_pos += 1;
+        }
+    }
+    phases
+}
+
+pub fn phases_to_bytes(phases: &[f64], total_bytes: usize) -> Vec<u8> {
+    let mut out = vec![0u8; total_bytes];
+    let total_bits = total_bytes * 8;
+    for (bit_pos, &ph) in phases.iter().take(total_bits).enumerate() {
+        if (0.25..0.75).contains(&ph) {
+            out[bit_pos >> 3] |= 1u8 << (7 - (bit_pos & 7));
+        }
+    }
+    out
+}
+
+pub fn soft_combine_phases_to_bytes(phase_frames: &[&[f64]], total_bytes: usize) -> Vec<u8> {
+    let mut out = vec![0u8; total_bytes];
+    let total_bits = total_bytes * 8;
+    for bit_pos in 0..total_bits {
+        let mut score = 0.0f64;
+        for pf in phase_frames {
+            score += (TAU * pf[bit_pos]).cos();
+        }
+        if score < 0.0 {
+            out[bit_pos >> 3] |= 1u8 << (7 - (bit_pos & 7));
+        }
+    }
+    out
+}
+
 pub fn embed_bytes_in_y_plane(
     y_plane: &[u8],
     packet_bytes: &[u8],
     geom: &StegoFrameGeometry,
     plan: &BlockPlan,
 ) -> Vec<u8> {
+    if geom.profile.smooth {
+        return embed_bytes_smooth_in_y_plane(y_plane, packet_bytes, geom, plan);
+    }
     let mut out = y_plane.to_vec();
     let width = geom.width as usize;
     let half = geom.half;
@@ -533,6 +906,10 @@ pub fn extract_bytes_from_y_plane(
     geom: &StegoFrameGeometry,
     plan: &BlockPlan,
 ) -> Vec<u8> {
+    if geom.profile.smooth {
+        let phases = extract_phases_smooth_from_y_plane(y_plane, geom, plan);
+        return phases_to_bytes(&phases, geom.rs_total_bytes);
+    }
     let width = geom.width as usize;
     let half = geom.half;
     let scale = 0.5 / ((geom.q_pixels as f64) * f64::from(geom.profile.qim_delta));
@@ -679,10 +1056,11 @@ pub fn decode_stego_packet(
 }
 
 fn profile_from_config(config: &EncodeConfig) -> StegoProfile {
-    for prof in [STEGO_HIGH, STEGO_BALANCED, STEGO_ROBUST] {
+    for prof in [STEGO_HIGH, STEGO_BALANCED, STEGO_ROBUST, STEGO_STEALTH] {
         if prof.block_size == config.block_size
             && prof.bits_per_block == config.bits_per_block
             && prof.rs_nsym == config.rs_nsym
+            && prof.smooth == config.smooth
         {
             if config.qim_delta != 0 && config.qim_delta != prof.qim_delta {
                 return StegoProfile {
@@ -697,6 +1075,7 @@ fn profile_from_config(config: &EncodeConfig) -> StegoProfile {
                     } else {
                         prof.default_crf
                     },
+                    smooth: prof.smooth,
                 };
             }
             return prof;
@@ -704,16 +1083,25 @@ fn profile_from_config(config: &EncodeConfig) -> StegoProfile {
     }
     StegoProfile {
         name: "custom",
-        profile_id: 2,
+        profile_id: if config.smooth { 4 } else { 2 },
         block_size: config.block_size,
         bits_per_block: config.bits_per_block,
         qim_delta: if config.qim_delta != 0 {
             config.qim_delta
+        } else if config.smooth {
+            12
         } else {
             18
         },
         rs_nsym: config.rs_nsym,
-        default_crf: if config.crf != 0 { config.crf } else { 18 },
+        default_crf: if config.crf != 0 {
+            config.crf
+        } else if config.smooth {
+            16
+        } else {
+            18
+        },
+        smooth: config.smooth,
     }
 }
 
@@ -969,7 +1357,12 @@ pub fn encode_perceptual_file(
                 if n < frame_size {
                     break;
                 }
-                let pkt_idx = (frames_processed + i) % unique_frames;
+                let idx = frames_processed + i;
+                let pkt_idx = if profile.smooth {
+                    (idx * unique_frames) / target_embed_frames
+                } else {
+                    idx % unique_frames
+                };
                 batch.push((raw_frame, pkt_idx));
             }
             if batch.is_empty() {
@@ -1112,8 +1505,13 @@ fn stream_info_perceptual(info: &BasicProbeInfo, geom: &StegoFrameGeometry) -> S
         sample_rate: info.sample_rate,
         channels: info.channels,
         pcm_fmt: format!(
-            "qim-{}x{}-{}b/d{}/rs{}",
-            prof.block_size, prof.block_size, prof.bits_per_block, prof.qim_delta, prof.rs_nsym
+            "{}-{}x{}-{}b/d{}/rs{}",
+            if prof.smooth { "smooth-qim" } else { "qim" },
+            prof.block_size,
+            prof.block_size,
+            prof.bits_per_block,
+            prof.qim_delta,
+            prof.rs_nsym
         ),
         acodec: Some(info.acodec.clone()),
         v_frame_bytes: geom.payload_cap as u64,
@@ -1203,6 +1601,7 @@ fn open_and_detect_perceptual<'a>(
     let y_size = (width as usize) * (height as usize);
     let (mut guard, mut stdout, err_t) = open_perceptual_y_reader(&ffmpeg, video_path, cancel)?;
     let mut y_plane = vec![0u8; y_size];
+    let mut smooth_rings: HashMap<u8, VecDeque<Vec<f64>>> = HashMap::new();
 
     for _ in 0..max_probe_frames {
         if check_cancel(cancel).is_err() {
@@ -1216,9 +1615,35 @@ fn open_and_detect_perceptual<'a>(
             break;
         }
         for (geom, plan) in &candidates {
-            let raw_bytes = extract_bytes_from_y_plane(&y_plane, geom, plan);
-            if let Ok(pkt) = decode_stego_packet(&raw_bytes, geom) {
-                return Ok((*geom, plan.clone(), pkt, info, guard, stdout, err_t));
+            if geom.profile.smooth {
+                let phases = extract_phases_smooth_from_y_plane(&y_plane, geom, plan);
+                let raw_bytes = phases_to_bytes(&phases, geom.rs_total_bytes);
+                if let Ok(pkt) = decode_stego_packet(&raw_bytes, geom) {
+                    return Ok((*geom, plan.clone(), pkt, info, guard, stdout, err_t));
+                }
+                let ring = smooth_rings
+                    .entry(geom.profile.profile_id)
+                    .or_insert_with(|| VecDeque::with_capacity(3));
+                if ring.len() == 3 {
+                    ring.pop_front();
+                }
+                ring.push_back(phases);
+                let len = ring.len();
+                for k in [2usize, 3usize] {
+                    if len >= k {
+                        let refs: Vec<&[f64]> =
+                            ring.iter().skip(len - k).map(Vec::as_slice).collect();
+                        let comb = soft_combine_phases_to_bytes(&refs, geom.rs_total_bytes);
+                        if let Ok(pkt) = decode_stego_packet(&comb, geom) {
+                            return Ok((*geom, plan.clone(), pkt, info, guard, stdout, err_t));
+                        }
+                    }
+                }
+            } else {
+                let raw_bytes = extract_bytes_from_y_plane(&y_plane, geom, plan);
+                if let Ok(pkt) = decode_stego_packet(&raw_bytes, geom) {
+                    return Ok((*geom, plan.clone(), pkt, info, guard, stdout, err_t));
+                }
             }
         }
     }
@@ -1279,18 +1704,58 @@ fn collect_perceptual_blob(
             let y_size = (info.width as usize) * (info.height as usize);
             let mut y_plane = vec![0u8; y_size];
             let mut last_emit = Instant::now();
+            let mut smooth_ring: VecDeque<Vec<f64>> = VecDeque::with_capacity(3);
+            let is_smooth = geom.profile.smooth;
             while packets.len() < expected_total {
                 check_cancel(cancel)?;
                 let n = read_exact_or_eof(&mut stdout, &mut y_plane)?;
                 if n < y_size {
                     break;
                 }
-                let raw_bytes = extract_bytes_from_y_plane(&y_plane, &geom, &plan);
-                let pkt = match decode_stego_packet(&raw_bytes, &geom) {
-                    Ok(p) => p,
-                    Err(_) => {
-                        corrupt_skipped += 1;
-                        continue;
+                let pkt = if is_smooth {
+                    let phases = extract_phases_smooth_from_y_plane(&y_plane, &geom, &plan);
+                    let raw_bytes = phases_to_bytes(&phases, geom.rs_total_bytes);
+                    if let Ok(p) = decode_stego_packet(&raw_bytes, &geom) {
+                        smooth_ring.clear();
+                        p
+                    } else {
+                        if smooth_ring.len() == 3 {
+                            smooth_ring.pop_front();
+                        }
+                        smooth_ring.push_back(phases);
+                        let len = smooth_ring.len();
+                        let mut found = None;
+                        for k in [2usize, 3usize] {
+                            if len >= k {
+                                let refs: Vec<&[f64]> = smooth_ring
+                                    .iter()
+                                    .skip(len - k)
+                                    .map(Vec::as_slice)
+                                    .collect();
+                                let comb = soft_combine_phases_to_bytes(&refs, geom.rs_total_bytes);
+                                if let Ok(p) = decode_stego_packet(&comb, &geom) {
+                                    smooth_ring.clear();
+                                    found = Some(p);
+                                    break;
+                                }
+                            }
+                        }
+                        match found {
+                            Some(p) => p,
+                            None => {
+                                corrupt_skipped += 1;
+                                continue;
+                            }
+                        }
+                    }
+                } else {
+                    let raw_bytes = extract_bytes_from_y_plane(&y_plane, &geom, &plan);
+                    match decode_stego_packet(&raw_bytes, &geom) {
+                        Ok(p) => p,
+                        Err(_) => {
+                            corrupt_skipped += 1;
+                            continue;
+                        }
                     }
                 };
                 if pkt.total_frames as usize != expected_total {

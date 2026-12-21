@@ -2455,8 +2455,8 @@ mod tests {
     }
 
     #[test]
-    fn all_twelve_presets_present_and_valid_in_core() {
-        assert_eq!(PresetOption::ALL.len(), 12);
+    fn all_presets_present_and_valid_in_core() {
+        assert_eq!(PresetOption::ALL.len(), 13);
         for p in PresetOption::ALL {
             assert!(
                 preset_config(p.id()).is_ok(),

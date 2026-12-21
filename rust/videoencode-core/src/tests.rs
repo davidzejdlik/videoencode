@@ -18,7 +18,8 @@ use crate::stego_envelope::{
 };
 use crate::stego_qim::{
     build_block_plan, decode_stego_packet, embed_bytes_in_y_plane, encode_stego_packet,
-    extract_bytes_from_y_plane, STEGO_BALANCED, STEGO_HIGH, STEGO_ROBUST,
+    extract_bytes_from_y_plane, extract_phases_smooth_from_y_plane, soft_combine_phases_to_bytes,
+    STEGO_BALANCED, STEGO_HIGH, STEGO_ROBUST, STEGO_STEALTH,
 };
 use crate::stego_sei::{add_epb, build_sei_nalu, parse_sei_nalu_for_chunks, remove_epb};
 use crate::tools::{
@@ -806,4 +807,64 @@ fn test_hwaccel_encode_and_decode_args() {
     } else {
         assert!(dec_args.is_empty());
     }
+}
+
+#[test]
+fn test_stego_stealth_smooth_roundtrip_and_soft_combine() {
+    let geom = STEGO_STEALTH.for_dims(1920, 1080);
+    assert_eq!(geom.profile.profile_id, 4);
+    assert!(geom.profile.smooth);
+    assert_eq!(geom.payload_cap, 1091);
+
+    let seed = derive_channel_seed(Some("stealth-unit-test"), None).unwrap();
+    let plan = build_block_plan(&geom, &seed);
+    let payload: Vec<u8> = (0..512).map(|i| ((i * 73 + 19) & 0xFF) as u8).collect();
+    let pkt_bytes = encode_stego_packet(&payload, 0, 1, &geom).unwrap();
+
+    // Smooth gradient Y plane (like a sky)
+    let w = 1920usize;
+    let h = 1080usize;
+    let mut y_base = vec![0u8; w * h];
+    for row in 0..h {
+        let val = (40 + (row * 160) / h) as u8;
+        y_base[row * w..(row + 1) * w].fill(val);
+    }
+
+    let y_mod = embed_bytes_in_y_plane(&y_base, &pkt_bytes, &geom, &plan);
+
+    // Check high PSNR (>= 38 dB)
+    let mse: f64 = y_base
+        .iter()
+        .zip(y_mod.iter())
+        .map(|(&a, &b)| {
+            let d = f64::from(a) - f64::from(b);
+            d * d
+        })
+        .sum::<f64>()
+        / ((w * h) as f64);
+    let psnr = 10.0 * (255.0_f64 * 255.0 / mse).log10();
+    assert!(psnr >= 38.0, "Expected PSNR >= 38 dB, got {psnr:.2}");
+
+    // Exact single-frame decode
+    let extracted = extract_bytes_from_y_plane(&y_mod, &geom, &plan);
+    let decoded = decode_stego_packet(&extracted, &geom).unwrap();
+    assert_eq!(decoded.payload, payload);
+
+    // Circular-mean soft combining across 3 noisy copies
+    let make_noisy = |salt: u32| -> Vec<f64> {
+        let mut noisy = y_mod.clone();
+        let mut state = 0x1234_5678u32 ^ salt;
+        for px in &mut noisy {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let n = ((state >> 28) as i32) - 8; // [-8, 7]
+            *px = (i32::from(*px) + n).clamp(16, 235) as u8;
+        }
+        extract_phases_smooth_from_y_plane(&noisy, &geom, &plan)
+    };
+    let p1 = make_noisy(1);
+    let p2 = make_noisy(2);
+    let p3 = make_noisy(3);
+    let combined = soft_combine_phases_to_bytes(&[&p1, &p2, &p3], geom.rs_total_bytes);
+    let decoded_soft = decode_stego_packet(&combined, &geom).unwrap();
+    assert_eq!(decoded_soft.payload, payload);
 }
