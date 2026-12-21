@@ -1,0 +1,16 @@
+skola.tar.xz
+*.tar.*
+*.zip
+*.nut
+*.mkv
+*.mp4
+*.mov
+*.key
+macos-app/VideoEncode.app/
+macos-app/.build/
+.swiftpm/
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+*.egg-info/
