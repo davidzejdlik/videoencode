@@ -1320,9 +1320,8 @@ pub fn encode_file(
             s.spawn(move || {
                 audio_pipe
                     .wait_for_client(ffmpeg_pid, &abort_a, cancel_a.as_ref())
-                    .map_err(|e| {
+                    .inspect_err(|_| {
                         abort_a.store(true, Ordering::Release);
-                        e
                     })?;
                 let writer = audio_pipe.into_writer(Arc::clone(&abort_a), cancel_a.clone());
                 stream_audio_frames(
