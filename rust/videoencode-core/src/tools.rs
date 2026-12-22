@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+#[cfg(target_os = "macos")]
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
