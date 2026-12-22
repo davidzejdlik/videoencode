@@ -26,6 +26,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from .hwaccel import build_hwaccel_decode_args, build_video_encode_args
 from .presets import EncodeConfig
 from .protocol import PayloadHeader, compute_file_sha256, pack_header, unpack_header
 from .rs_codec import RSUncorrectableError, rs_decode_block, rs_encode_block
@@ -456,6 +457,7 @@ def _open_y_reader(
         "-hide_banner",
         "-loglevel",
         "error",
+        *build_hwaccel_decode_args(ffmpeg),
         "-i",
         str(video_path),
         "-map",
@@ -583,12 +585,7 @@ def encode_youtube_file(
         "-i",
         f"anullsrc=channel_layout=stereo:sample_rate={config.sample_rate}",
         "-shortest",
-        "-c:v",
-        config.vcodec,
-        "-crf",
-        "18",
-        "-preset",
-        "veryfast",
+        *build_video_encode_args(ffmpeg, config.vcodec, config.crf or 18),
         "-pix_fmt",
         "yuv420p",
         "-color_range",

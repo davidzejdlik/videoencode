@@ -6,7 +6,7 @@ Fast native Rust core engine, CLI (`videoencode`), and cross-platform Windows & 
 2. **YouTube-resilient mode** (`.mp4`) — packs bytes into luma-only macroblocks with byte-interleaved Reed-Solomon FEC, CRC32 per frame, deduplication, and silent AAC audio to survive YouTube's lossy H.264/VP9/AV1 re-encoding, chroma subsampling, metadata stripping, frame drops/duplicates, and even 360p downscaling. Supports direct decoding and inspection from YouTube URLs via `yt-dlp`.
 3. **Cover-video steganography modes** (`.mp4`) — hide files (e.g., photos) or inline secret text inside existing, watchable videos with auto-compression (`zlib`/`xz`) and optional **AES-256-GCM** encryption:
    - **Bitstream SEI (`stego-sei`)**: zero re-encoding H.264/HEVC `user_data_unregistered` SEI injection (instant, bit-identical video, survives MP4/MKV remuxing).
-   - **Perceptual QIM (`stego-high`, `stego-balanced`, `stego-robust`)**: key-dithered Walsh-Hadamard QIM on luma (`Y`) blocks + Reed-Solomon FEC to survive lossy H.264 re-encoding (up to CRF 28).
+   - **Perceptual QIM (`stego-stealth`, `stego-high`, `stego-balanced`, `stego-robust`)**: key-dithered Walsh-Hadamard QIM (and zero-seam 2D sine-windowed smooth QIM in `stego-stealth` with circular-mean multi-frame soft-combining) on luma (`Y`) blocks + Reed-Solomon FEC to survive lossy H.264 re-encoding (up to CRF 28).
 
 All Rust and Python implementations are 100% wire- and file-format compatible (`VENC0001`, `VYTB`, `VSTE`, `VENCSEI1`, `VSTG`).
 
@@ -119,6 +119,7 @@ gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
 | `youtube-4k` | 3840x2160 @ 30 fps | `yuv420p` (8×8 luma) | `libx264` / `.mp4` + RS(255,223) | silent 48 kHz AAC | **~3.37 Mbps (~420.8 KB/s)** |
 | `youtube-safe` | 1920x1080 @ 30 fps | `yuv420p` (16×16 luma) | `libx264` / `.mp4` + RS(255,191) | silent 48 kHz AAC | **~132 kbps (~16.5 KB/s)** |
 | `stego-sei` | Matches cover | H.264/HEVC SEI NALUs | Stream copy (no transcode) | copied untouched | **1–10+ MB/s** *(nominal)* |
+| `stego-stealth` | Matches cover (1080p ref) | `yuv420p` (smooth 16×16 sine QIM, 2 b/blk) | `libx264` / `.mp4` + RS(255,159) | copied untouched | **~262 kbps (~32.7 KB/s)** |
 | `stego-high` | Matches cover (1080p ref) | `yuv420p` (8×8 QIM, 3 b/blk) | `libx264` / `.mp4` + RS(255,207) | copied untouched | **~2.33 Mbps (~291 KB/s)** |
 | `stego-balanced` | Matches cover (1080p ref) | `yuv420p` (16×16 QIM, 3 b/blk) | `libx264` / `.mp4` + RS(255,191) | copied untouched | **~499 kbps (~62.4 KB/s)** |
 | `stego-robust` | Matches cover (1080p ref) | `yuv420p` (16×16 QIM, 2 b/blk) | `libx264` / `.mp4` + RS(255,163) | copied untouched | **~269 kbps (~33.6 KB/s)** |

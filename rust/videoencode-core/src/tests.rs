@@ -18,10 +18,14 @@ use crate::stego_envelope::{
 };
 use crate::stego_qim::{
     build_block_plan, decode_stego_packet, embed_bytes_in_y_plane, encode_stego_packet,
-    extract_bytes_from_y_plane, STEGO_BALANCED, STEGO_HIGH, STEGO_ROBUST,
+    extract_bytes_from_y_plane, extract_phases_smooth_from_y_plane, soft_combine_phases_to_bytes,
+    STEGO_BALANCED, STEGO_HIGH, STEGO_ROBUST, STEGO_STEALTH,
 };
 use crate::stego_sei::{add_epb, build_sei_nalu, parse_sei_nalu_for_chunks, remove_epb};
-use crate::tools::{configure_hidden, probe_tools};
+use crate::tools::{
+    build_hwaccel_decode_args, build_video_encode_args, configure_hidden, crf_to_vt_quality,
+    detect_videotoolbox_encoders, detect_videotoolbox_hwaccel, hwaccel_disabled, probe_tools,
+};
 use crate::youtube_codec::{
     bytes_to_yuv420_frame, decode_frame_packet, encode_frame_packet, y_plane_to_bytes, YTProfile,
 };
@@ -730,4 +734,137 @@ fn test_raw_multiframe_large_video_small_audio_no_deadlock() {
     assert_eq!(dec.frames_read, 10);
     assert_eq!(dec.sha256_hex, enc.sha256_hex);
     assert_eq!(fs::read(&decoded).unwrap(), payload);
+}
+
+#[test]
+fn test_crf_to_vt_quality_mapping() {
+    assert_eq!(crf_to_vt_quality(0), 100);
+    assert_eq!(crf_to_vt_quality(17), 76);
+    assert_eq!(crf_to_vt_quality(18), 75);
+    assert_eq!(crf_to_vt_quality(28), 61);
+    assert_eq!(crf_to_vt_quality(100), 1);
+}
+
+#[test]
+fn test_hwaccel_encode_and_decode_args() {
+    let report = probe_tools();
+    let Some(ffmpeg) = report.ffmpeg.path.as_deref() else {
+        return;
+    };
+    let (has_h264_vt, has_hevc_vt) = detect_videotoolbox_encoders(ffmpeg);
+    let disabled = hwaccel_disabled();
+
+    let h264_args = build_video_encode_args(ffmpeg, "libx264", 18);
+    let h264_vt_args = build_video_encode_args(ffmpeg, "h264_videotoolbox", 17);
+    if has_h264_vt && !disabled {
+        assert_eq!(
+            h264_args,
+            vec!["-c:v", "h264_videotoolbox", "-q:v", "75", "-allow_sw", "1"]
+        );
+        assert_eq!(
+            h264_vt_args,
+            vec!["-c:v", "h264_videotoolbox", "-q:v", "76", "-allow_sw", "1"]
+        );
+        assert_eq!(report.hw_encoder.as_deref(), Some("h264_videotoolbox"));
+    } else {
+        assert_eq!(
+            h264_args,
+            vec!["-c:v", "libx264", "-crf", "18", "-preset", "veryfast"]
+        );
+        assert_eq!(
+            h264_vt_args,
+            vec!["-c:v", "libx264", "-crf", "17", "-preset", "veryfast"]
+        );
+        assert_eq!(report.hw_encoder, None);
+    }
+
+    let hevc_args = build_video_encode_args(ffmpeg, "hevc", 20);
+    let hevc_vt_args = build_video_encode_args(ffmpeg, "hevc_videotoolbox", 20);
+    if has_hevc_vt && !disabled {
+        let expected = vec![
+            "-c:v",
+            "hevc_videotoolbox",
+            "-q:v",
+            "72",
+            "-tag:v",
+            "hvc1",
+            "-allow_sw",
+            "1",
+        ];
+        assert_eq!(hevc_args, expected);
+        assert_eq!(hevc_vt_args, expected);
+    } else {
+        let expected = vec![
+            "-c:v", "libx265", "-crf", "20", "-preset", "veryfast", "-tag:v", "hvc1",
+        ];
+        assert_eq!(hevc_args, expected);
+        assert_eq!(hevc_vt_args, expected);
+    }
+
+    let dec_args = build_hwaccel_decode_args(ffmpeg);
+    if detect_videotoolbox_hwaccel(ffmpeg) && !disabled {
+        assert_eq!(dec_args, vec!["-hwaccel", "videotoolbox"]);
+    } else {
+        assert!(dec_args.is_empty());
+    }
+}
+
+#[test]
+fn test_stego_stealth_smooth_roundtrip_and_soft_combine() {
+    let geom = STEGO_STEALTH.for_dims(1920, 1080);
+    assert_eq!(geom.profile.profile_id, 4);
+    assert!(geom.profile.smooth);
+    assert_eq!(geom.payload_cap, 1091);
+
+    let seed = derive_channel_seed(Some("stealth-unit-test"), None).unwrap();
+    let plan = build_block_plan(&geom, &seed);
+    let payload: Vec<u8> = (0..512).map(|i| ((i * 73 + 19) & 0xFF) as u8).collect();
+    let pkt_bytes = encode_stego_packet(&payload, 0, 1, &geom).unwrap();
+
+    // Smooth gradient Y plane (like a sky)
+    let w = 1920usize;
+    let h = 1080usize;
+    let mut y_base = vec![0u8; w * h];
+    for row in 0..h {
+        let val = (40 + (row * 160) / h) as u8;
+        y_base[row * w..(row + 1) * w].fill(val);
+    }
+
+    let y_mod = embed_bytes_in_y_plane(&y_base, &pkt_bytes, &geom, &plan);
+
+    // Check high PSNR (>= 38 dB)
+    let mse: f64 = y_base
+        .iter()
+        .zip(y_mod.iter())
+        .map(|(&a, &b)| {
+            let d = f64::from(a) - f64::from(b);
+            d * d
+        })
+        .sum::<f64>()
+        / ((w * h) as f64);
+    let psnr = 10.0 * (255.0_f64 * 255.0 / mse).log10();
+    assert!(psnr >= 38.0, "Expected PSNR >= 38 dB, got {psnr:.2}");
+
+    // Exact single-frame decode
+    let extracted = extract_bytes_from_y_plane(&y_mod, &geom, &plan);
+    let decoded = decode_stego_packet(&extracted, &geom).unwrap();
+    assert_eq!(decoded.payload, payload);
+
+    // Circular-mean soft combining across 3 noisy copies
+    let make_noisy = |salt: u32| -> Vec<f64> {
+        let mut noisy = y_mod.clone();
+        let mut state = 0x1234_5678u32 ^ salt;
+        for px in &mut noisy {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let n = ((state >> 28) as i32) - 8; // [-8, 7]
+            *px = (i32::from(*px) + n).clamp(16, 235) as u8;
+        }
+        extract_phases_smooth_from_y_plane(&noisy, &geom, &plan)
+    };
+    let p1 = make_noisy(1);
+    let p2 = make_noisy(2);
+    let p3 = make_noisy(3);
+    let combined = soft_combine_phases_to_bytes(&[&p1, &p2, &p3], geom.rs_total_bytes);
+    let decoded_soft = decode_stego_packet(&combined, &geom).unwrap();
+    assert_eq!(decoded_soft.payload, payload);
 }

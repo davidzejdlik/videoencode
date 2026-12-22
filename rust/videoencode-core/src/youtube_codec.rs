@@ -20,7 +20,9 @@ use crate::raw_codec::{
     InspectResult, StreamInfo,
 };
 use crate::rs_codec::{decode_interleaved_rs, encode_interleaved_rs};
-use crate::tools::{configure_hidden, require_tool};
+use crate::tools::{
+    build_hwaccel_decode_args, build_video_encode_args, configure_hidden, require_tool,
+};
 
 pub const YT_FRAME_MAGIC: &[u8; 4] = b"VYTB";
 pub const YT_FRAME_VERSION: u8 = 1;
@@ -341,6 +343,8 @@ pub fn encode_youtube_file(
     let unique_frames = (total_stream_bytes.div_ceil(payload_cap as u64)).max(1) as usize;
     let total_output_frames = unique_frames.max(config.min_frames as usize);
 
+    let yt_crf = if config.crf == 0 { 18 } else { config.crf };
+    let vcodec_args = build_video_encode_args(&ffmpeg, &config.vcodec, yt_crf);
     let mut cmd = Command::new(&ffmpeg);
     cmd.args([
         "-hide_banner",
@@ -373,15 +377,8 @@ pub fn encode_youtube_file(
         "anullsrc=channel_layout=stereo:sample_rate={}",
         config.sample_rate
     ))
-    .args([
-        "-shortest",
-        "-c:v",
-        &config.vcodec,
-        "-crf",
-        "18",
-        "-preset",
-        "veryfast",
-    ])
+    .arg("-shortest")
+    .args(&vcodec_args)
     .args([
         "-pix_fmt",
         "yuv420p",
@@ -617,7 +614,9 @@ fn open_y_reader<'a>(
     cancel: Option<&'a CancelToken>,
 ) -> Result<(ChildGuard<'a>, ChildStdout, thread::JoinHandle<()>)> {
     let mut cmd = Command::new(ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
+    cmd.args(["-hide_banner", "-loglevel", "error"])
+        .args(build_hwaccel_decode_args(ffmpeg))
+        .arg("-i")
         .arg(video_path)
         .args(["-map", "0:v:0", "-vf"]);
     if src_w != target_w || src_h != target_h {

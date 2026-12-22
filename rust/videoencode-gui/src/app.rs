@@ -860,6 +860,9 @@ impl VideoEncodeApp {
             tool_pill(ui, "ffmpeg", self.tools_report.ffmpeg.available, false);
             tool_pill(ui, "ffprobe", self.tools_report.ffprobe.available, false);
             tool_pill(ui, "yt-dlp", self.tools_report.yt_dlp.available, true);
+            if self.tools_report.hw_encoder.is_some() {
+                pill_badge(ui, "⚡ VideoToolbox", palette.pill_bg, palette.green);
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let btn_label = if self.probing_tools {
@@ -2388,6 +2391,7 @@ mod tests {
                 version: None,
                 install_hint: "Install yt-dlp".into(),
             },
+            hw_encoder: None,
         }
     }
 
@@ -2451,8 +2455,8 @@ mod tests {
     }
 
     #[test]
-    fn all_twelve_presets_present_and_valid_in_core() {
-        assert_eq!(PresetOption::ALL.len(), 12);
+    fn all_presets_present_and_valid_in_core() {
+        assert_eq!(PresetOption::ALL.len(), 13);
         for p in PresetOption::ALL {
             assert!(
                 preset_config(p.id()).is_ok(),

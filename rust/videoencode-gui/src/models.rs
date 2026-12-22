@@ -50,6 +50,7 @@ pub enum PresetOption {
     StegoHigh,
     StegoBalanced,
     StegoRobust,
+    StegoStealth,
 }
 
 impl PresetOption {
@@ -63,15 +64,16 @@ impl PresetOption {
 
     pub const YOUTUBE_GROUP: [Self; 3] = [Self::Youtube, Self::Youtube4k, Self::YoutubeSafe];
 
-    pub const STEGO_GROUP: [Self; 4] = [
+    pub const STEGO_GROUP: [Self; 5] = [
         Self::StegoSei,
+        Self::StegoStealth,
         Self::StegoHigh,
         Self::StegoBalanced,
         Self::StegoRobust,
     ];
 
     #[cfg(test)]
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Max,
         Self::EightKMax,
         Self::P1080Raw,
@@ -81,6 +83,7 @@ impl PresetOption {
         Self::Youtube4k,
         Self::YoutubeSafe,
         Self::StegoSei,
+        Self::StegoStealth,
         Self::StegoHigh,
         Self::StegoBalanced,
         Self::StegoRobust,
@@ -100,13 +103,18 @@ impl PresetOption {
             Self::StegoHigh => "stego-high",
             Self::StegoBalanced => "stego-balanced",
             Self::StegoRobust => "stego-robust",
+            Self::StegoStealth => "stego-stealth",
         }
     }
 
     pub fn is_stego(self) -> bool {
         matches!(
             self,
-            Self::StegoSei | Self::StegoHigh | Self::StegoBalanced | Self::StegoRobust
+            Self::StegoSei
+                | Self::StegoStealth
+                | Self::StegoHigh
+                | Self::StegoBalanced
+                | Self::StegoRobust
         )
     }
 
@@ -122,9 +130,11 @@ impl PresetOption {
             Self::Youtube | Self::Youtube4k | Self::YoutubeSafe => {
                 "YouTube Synthetic (Survives Upload)"
             }
-            Self::StegoSei | Self::StegoHigh | Self::StegoBalanced | Self::StegoRobust => {
-                "Cover Video Steganography"
-            }
+            Self::StegoSei
+            | Self::StegoStealth
+            | Self::StegoHigh
+            | Self::StegoBalanced
+            | Self::StegoRobust => "Cover Video Steganography",
         }
     }
 
@@ -142,6 +152,7 @@ impl PresetOption {
             Self::StegoHigh => "Stego High — QIM 8×8 (.mp4)",
             Self::StegoBalanced => "Stego Balanced — QIM 16×16 3b (.mp4)",
             Self::StegoRobust => "Stego Robust — QIM 16×16 2b (.mp4)",
+            Self::StegoStealth => "Stego Stealth — Smooth QIM 16×16 (.mp4)",
         }
     }
 
@@ -155,6 +166,7 @@ impl PresetOption {
             | Self::StegoSei
             | Self::StegoHigh
             | Self::StegoBalanced
+            | Self::StegoStealth
             | Self::StegoRobust => ".mp4",
         }
     }
@@ -182,6 +194,9 @@ impl PresetOption {
             }
             Self::StegoRobust => {
                 "16×16 luma QIM (2 bits/blk, Δ=30, RS 163) — survives CRF 28 / harsh transcodes (~34 KB/s @ 1080p)"
+            }
+            Self::StegoStealth => {
+                "Zero-seam 16×16 smooth sine QIM (2 bits/blk, Δ=12, RS 159) — near-invisible (~40 dB PSNR, ~32.7 KB/s @ 1080p)"
             }
         }
     }
@@ -212,6 +227,9 @@ impl PresetOption {
             Self::StegoRobust => {
                 "Spreads 2 bits per 16×16 block with wide QIM spacing (Δ=30), RS(255,163) parity, and repeated payload frames. Designed to survive harsh CRF 28 transcodes and aggressive compression (~34 KB/s @ 1080p30)."
             }
+            Self::StegoStealth => {
+                "Embeds 2 bits per 16×16 block using a zero-seam 2D sine window (Δ=12, RS 159) with anti-flicker consecutive packet cadence and circular-mean multi-frame soft-combining on decode. Near-invisible (~40 dB PSNR) while surviving light-to-medium H.264 re-encoding (~32.7 KB/s @ 1080p30)."
+            }
         }
     }
 
@@ -224,6 +242,7 @@ impl PresetOption {
             Self::StegoHigh => "Light (H.264 CRF ≤ 22)",
             Self::StegoBalanced => "Medium (H.264 CRF ≤ 25)",
             Self::StegoRobust => "Harsh (H.264 CRF ≤ 28)",
+            Self::StegoStealth => "Light–Medium (H.264 CRF ≤ 24, best with repeats ≥ 3)",
             Self::Youtube | Self::Youtube4k => "Yes (YouTube 1080p/4K)",
             Self::YoutubeSafe => "Yes (even 360p downscale)",
         }
@@ -245,6 +264,9 @@ impl PresetOption {
             }
             Self::StegoRobust => {
                 "Hiding text or tiny images in videos uploaded to messaging apps or YouTube"
+            }
+            Self::StegoStealth => {
+                "Near-invisible steganography in clean videos with smooth skies, skin tones, or walls"
             }
             Self::Youtube | Self::Youtube4k => "Dedicated data-storage videos on YouTube",
             Self::YoutubeSafe => "Maximum durability on platforms that aggressively downscale",

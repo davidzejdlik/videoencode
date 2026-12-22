@@ -29,12 +29,13 @@ enum PresetOption: String, CaseIterable, Identifiable {
     case stegoHigh = "stego-high"
     case stegoBalanced = "stego-balanced"
     case stegoRobust = "stego-robust"
+    case stegoStealth = "stego-stealth"
 
     var id: String { rawValue }
 
     var isStego: Bool {
         switch self {
-        case .stegoSei, .stegoHigh, .stegoBalanced, .stegoRobust:
+        case .stegoSei, .stegoStealth, .stegoHigh, .stegoBalanced, .stegoRobust:
             return true
         default:
             return false
@@ -49,7 +50,7 @@ enum PresetOption: String, CaseIterable, Identifiable {
             return "Raw Lossless"
         case .youtube, .youtube4k, .youtubeSafe:
             return "YouTube Synthetic"
-        case .stegoSei, .stegoHigh, .stegoBalanced, .stegoRobust:
+        case .stegoSei, .stegoStealth, .stegoHigh, .stegoBalanced, .stegoRobust:
             return "Cover Video Steganography"
         }
     }
@@ -68,6 +69,7 @@ enum PresetOption: String, CaseIterable, Identifiable {
         case .stegoHigh: return "Stego High — QIM 8×8 (.mp4)"
         case .stegoBalanced: return "Stego Balanced — QIM 16×16 3b (.mp4)"
         case .stegoRobust: return "Stego Robust — QIM 16×16 2b (.mp4)"
+        case .stegoStealth: return "Stego Stealth — Smooth QIM 16×16 (.mp4)"
         }
     }
 
@@ -78,7 +80,7 @@ enum PresetOption: String, CaseIterable, Identifiable {
         case .mkvLossless, .playable:
             return ".mkv"
         case .youtube, .youtube4k, .youtubeSafe,
-             .stegoSei, .stegoHigh, .stegoBalanced, .stegoRobust:
+             .stegoSei, .stegoStealth, .stegoHigh, .stegoBalanced, .stegoRobust:
             return ".mp4"
         }
     }
@@ -109,6 +111,8 @@ enum PresetOption: String, CaseIterable, Identifiable {
             return "16×16 luma QIM (3 bits/blk, Δ=24, RS 191) — survives CRF 25 re-encoding (~62 KB/s @ 1080p)"
         case .stegoRobust:
             return "16×16 luma QIM (2 bits/blk, Δ=30, RS 163) — survives CRF 28 / harsh transcodes (~34 KB/s @ 1080p)"
+        case .stegoStealth:
+            return "Zero-seam 16×16 smooth sine QIM (2 bits/blk, Δ=12, RS 159) — near-invisible (~40 dB PSNR, ~32.7 KB/s @ 1080p)"
         }
     }
 
@@ -130,6 +134,8 @@ enum PresetOption: String, CaseIterable, Identifiable {
             return "Spreads 3 bits per 16×16 block (Δ=24) with RS(255,191) error correction and repeated payload frames. Best everyday balance between hidden capacity (~62 KB/s @ 1080p30), visual quality, and survival through social-media/CRF 25 re-encoding."
         case .stegoRobust:
             return "Spreads 2 bits per 16×16 block with wide QIM spacing (Δ=30), RS(255,163) parity, and repeated payload frames. Designed to survive harsh CRF 28 transcodes and aggressive compression (~34 KB/s @ 1080p30)."
+        case .stegoStealth:
+            return "Embeds 2 bits per 16×16 block using a zero-seam 2D sine window (Δ=12, RS 159) with anti-flicker consecutive packet cadence and circular-mean multi-frame soft-combining on decode. Near-invisible (~40 dB PSNR) while surviving light-to-medium H.264 re-encoding (~32.7 KB/s @ 1080p30)."
         }
     }
 
@@ -145,6 +151,8 @@ enum PresetOption: String, CaseIterable, Identifiable {
             return "Medium (H.264 CRF ≤ 25)"
         case .stegoRobust:
             return "Harsh (H.264 CRF ≤ 28)"
+        case .stegoStealth:
+            return "Light–Medium (H.264 CRF ≤ 24, best with repeats ≥ 3)"
         case .youtube, .youtube4k:
             return "Yes (YouTube 1080p/4K)"
         case .youtubeSafe:
@@ -164,6 +172,8 @@ enum PresetOption: String, CaseIterable, Identifiable {
             return "Hiding a small photo or secret text inside a normal watchable clip"
         case .stegoRobust:
             return "Hiding text or tiny images in videos uploaded to messaging apps or YouTube"
+        case .stegoStealth:
+            return "Near-invisible steganography in clean videos with smooth skies, skin tones, or walls"
         case .youtube, .youtube4k:
             return "Dedicated data-storage videos on YouTube"
         case .youtubeSafe:

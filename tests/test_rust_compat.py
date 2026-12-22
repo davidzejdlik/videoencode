@@ -302,6 +302,8 @@ class TestRustPythonCrossCompat(unittest.TestCase):
             ("stego-high", "keyfile", ["--keyfile", str(kf)], True, 3_500, "high_kf.bin"),
             ("stego-balanced", "passphrase", ["--password", "qim-pw-beta"], True, 1_500, "bal_pw.bin"),
             ("stego-balanced", "keyfile", ["--keyfile", str(kf)], True, 1_500, "bal_kf.bin"),
+            ("stego-stealth", "passphrase", ["--password", "qim-pw-stealth"], True, 1_500, "stealth_pw.bin"),
+            ("stego-stealth", "keyfile", ["--keyfile", str(kf)], True, 1_500, "stealth_kf.bin"),
             ("stego-high", "unencrypted", [], False, 2_000, "high_plain.bin"),
         ]
         for preset, sec_label, sec_args, is_enc, size, fname in qim_cases:

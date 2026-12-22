@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from .hwaccel import build_hwaccel_decode_args, build_video_encode_args
 from .presets import EncodeConfig
 from .rs_codec import RSUncorrectableError, rs_decode_block, rs_encode_block
 from .stego_envelope import (
@@ -72,6 +73,7 @@ class StegoProfile:
     qim_delta: int
     rs_nsym: int
     default_crf: int
+    smooth: bool = False
 
     def for_dims(self, width: int, height: int) -> StegoFrameGeometry:
         return StegoFrameGeometry(self, width, height)
@@ -105,10 +107,21 @@ STEGO_PROFILES: dict[str, StegoProfile] = {
         rs_nsym=92,
         default_crf=18,
     ),
+    "stego-stealth": StegoProfile(
+        name="stego-stealth",
+        profile_id=4,
+        block_size=16,
+        bits_per_block=2,
+        qim_delta=12,
+        rs_nsym=96,
+        default_crf=16,
+        smooth=True,
+    ),
 }
 
 _PROFILE_ORDER: tuple[StegoProfile, ...] = (
     STEGO_PROFILES["stego-balanced"],
+    STEGO_PROFILES["stego-stealth"],
     STEGO_PROFILES["stego-high"],
     STEGO_PROFILES["stego-robust"],
 )
@@ -390,6 +403,201 @@ def _quadrant_sums(plane: bytes | bytearray, base: int, width: int, half: int) -
     return s00, s01, s10, s11
 
 
+_SMOOTH_BASIS_CACHE: dict[int, tuple[tuple[float, ...], tuple[float, ...], float]] = {}
+
+
+def _get_smooth_basis(bs: int) -> tuple[tuple[float, ...], tuple[float, ...], float]:
+    """Return cached separable 2D sine basis (w1, w2, inv_norm) for zero-seam blocks."""
+    cached = _SMOOTH_BASIS_CACHE.get(bs)
+    if cached is not None:
+        return cached
+    w1 = tuple(math.sin(math.pi * (i + 0.5) / bs) for i in range(bs))
+    w2 = tuple(math.sin(2.0 * math.pi * (i + 0.5) / bs) for i in range(bs))
+    norm = sum(v * v for v in w1) * sum(v * v for v in w2)
+    basis = (w1, w2, 1.0 / norm)
+    _SMOOTH_BASIS_CACHE[bs] = basis
+    return basis
+
+
+def _embed_bytes_smooth_in_y_plane(
+    y_plane: bytes,
+    packet_bytes: bytes,
+    geom: StegoFrameGeometry,
+    channel_seed: bytes,
+) -> bytes:
+    """Embed RS codeword bytes using zero-seam separable 2D sine-windowed QIM."""
+    block_offsets, dithers, _norm_dithers = _get_block_plan(geom, channel_seed)
+    width = geom.width
+    bs = geom.bs
+    w1, w2, inv_norm = _get_smooth_basis(bs)
+    delta = float(geom.profile.qim_delta)
+    inv_delta = 1.0 / delta
+    half_delta = delta * 0.5
+
+    b2b = _BYTE_TO_BITS
+    bits: list[int] = []
+    extend = bits.extend
+    for byte_val in packet_bytes:
+        extend(b2b[byte_val])
+    total_bits = len(bits)
+
+    out = bytearray(y_plane)
+    n_active = len(block_offsets)
+    bit_pos = 0
+    tv_min = _TV_MIN
+    tv_max = _TV_MAX
+    tv_min_f = float(tv_min)
+    tv_max_f = float(tv_max)
+    sumprod = math.sumprod
+    ceil = math.ceil
+
+    for bi in range(n_active):
+        if bit_pos >= total_bits:
+            break
+        base = block_offsets[bi]
+
+        # Separable projection: inner dot products per row using C-speed math.sumprod
+        ph_sum = 0.0
+        pv_sum = 0.0
+        ro = base
+        for r in range(bs):
+            row = out[ro : ro + bs]
+            ph_sum += w1[r] * sumprod(row, w2)
+            pv_sum += w2[r] * sumprod(row, w1)
+            ro += width
+        ph = ph_sum * inv_norm
+        pv = pv_sum * inv_norm
+
+        # Channel 0: H
+        off0 = dithers[bit_pos] + (half_delta if bits[bit_pos] else 0.0)
+        dh = round((ph - off0) * inv_delta) * delta + off0 - ph
+        bit_pos += 1
+
+        # Channel 1: V
+        if bit_pos < total_bits:
+            off1 = dithers[bit_pos] + (half_delta if bits[bit_pos] else 0.0)
+            dv = round((pv - off1) * inv_delta) * delta + off1 - pv
+            bit_pos += 1
+        else:
+            dv = 0.0
+
+        if abs(dh) < 1e-6 and abs(dv) < 1e-6:
+            continue
+
+        # Compute modified block with exact anti-clipping DC offset tracking
+        after_buf = [0.0] * (bs * bs)
+        min_after = 1e9
+        max_after = -1e9
+        ro = base
+        idx = 0
+        for r in range(bs):
+            a_h = dh * w1[r]
+            a_v = dv * w2[r]
+            for c in range(bs):
+                after = out[ro + c] + (a_h * w2[c] + a_v * w1[c])
+                after_buf[idx] = after
+                if after < min_after:
+                    min_after = after
+                if after > max_after:
+                    max_after = after
+                idx += 1
+            ro += width
+
+        dc = 0.0
+        if min_after < tv_min_f:
+            dc = float(ceil(tv_min_f - min_after))
+        elif max_after > tv_max_f:
+            dc = -float(ceil(max_after - tv_max_f))
+
+        ro = base
+        idx = 0
+        if dc:
+            for r in range(bs):
+                row_bytes = bytearray(bs)
+                for c in range(bs):
+                    v = round(after_buf[idx] + dc)
+                    row_bytes[c] = tv_min if v < tv_min else (tv_max if v > tv_max else v)
+                    idx += 1
+                out[ro : ro + bs] = row_bytes
+                ro += width
+        else:
+            for r in range(bs):
+                row_bytes = bytearray(bs)
+                for c in range(bs):
+                    v = round(after_buf[idx])
+                    row_bytes[c] = tv_min if v < tv_min else (tv_max if v > tv_max else v)
+                    idx += 1
+                out[ro : ro + bs] = row_bytes
+                ro += width
+
+    return bytes(out)
+
+
+def _extract_phases_smooth_from_y_plane(
+    y_plane: bytes,
+    geom: StegoFrameGeometry,
+    channel_seed: bytes,
+) -> list[float]:
+    """Extract normalized QIM phases in [0.0, 1.0) for each bit of a smooth block frame."""
+    block_offsets, _dithers, norm_dithers = _get_block_plan(geom, channel_seed)
+    width = geom.width
+    bs = geom.bs
+    w1, w2, inv_norm = _get_smooth_basis(bs)
+    inv_delta = 1.0 / float(geom.profile.qim_delta)
+    scale = inv_norm * inv_delta
+    total_bits = geom.rs_total_bytes * 8
+
+    phases = [0.0] * total_bits
+    n_active = len(block_offsets)
+    bit_pos = 0
+    sumprod = math.sumprod
+
+    for bi in range(n_active):
+        if bit_pos >= total_bits:
+            break
+        base = block_offsets[bi]
+        ph_sum = 0.0
+        pv_sum = 0.0
+        ro = base
+        for r in range(bs):
+            row = y_plane[ro : ro + bs]
+            ph_sum += w1[r] * sumprod(row, w2)
+            pv_sum += w2[r] * sumprod(row, w1)
+            ro += width
+
+        phases[bit_pos] = (ph_sum * scale - norm_dithers[bit_pos]) % 1.0
+        bit_pos += 1
+        if bit_pos < total_bits:
+            phases[bit_pos] = (pv_sum * scale - norm_dithers[bit_pos]) % 1.0
+            bit_pos += 1
+
+    return phases
+
+
+def _phases_to_bytes(phases: list[float], total_bytes: int) -> bytes:
+    out = bytearray(total_bytes)
+    total_bits = total_bytes * 8
+    for bit_pos in range(total_bits):
+        if 0.25 <= phases[bit_pos] < 0.75:
+            out[bit_pos >> 3] |= 1 << (7 - (bit_pos & 7))
+    return bytes(out)
+
+
+def _soft_combine_phases_to_bytes(phase_frames: list[list[float]], total_bytes: int) -> bytes:
+    """Combine multiple repeated frames' QIM phases via circular mean projection."""
+    out = bytearray(total_bytes)
+    total_bits = total_bytes * 8
+    two_pi = 2.0 * math.pi
+    cos = math.cos
+    for bit_pos in range(total_bits):
+        score = 0.0
+        for pf in phase_frames:
+            score += cos(two_pi * pf[bit_pos])
+        if score < 0.0:
+            out[bit_pos >> 3] |= 1 << (7 - (bit_pos & 7))
+    return bytes(out)
+
+
 def _embed_bytes_in_y_plane(
     y_plane: bytes,
     packet_bytes: bytes,
@@ -397,6 +605,8 @@ def _embed_bytes_in_y_plane(
     channel_seed: bytes,
 ) -> bytes:
     """Embed byte-interleaved RS codeword bytes into a Y plane via dithered QIM."""
+    if geom.profile.smooth:
+        return _embed_bytes_smooth_in_y_plane(y_plane, packet_bytes, geom, channel_seed)
     block_offsets, dithers, _norm_dithers = _get_block_plan(geom, channel_seed)
     width = geom.width
     half = geom.half
@@ -641,6 +851,9 @@ def _extract_bytes_from_y_plane(
     channel_seed: bytes,
 ) -> bytes:
     """Extract raw byte-interleaved RS codeword bytes from a Y plane via dithered QIM."""
+    if geom.profile.smooth:
+        phases = _extract_phases_smooth_from_y_plane(y_plane, geom, channel_seed)
+        return _phases_to_bytes(phases, geom.rs_total_bytes)
     block_offsets, _dithers, norm_dithers = _get_block_plan(geom, channel_seed)
     width = geom.width
     half = geom.half
@@ -860,6 +1073,7 @@ def _profile_from_config(config: EncodeConfig) -> StegoProfile:
             prof.block_size == config.block_size
             and prof.bits_per_block == config.bits_per_block
             and prof.rs_nsym == config.rs_nsym
+            and prof.smooth == config.smooth
         ):
             if config.qim_delta and config.qim_delta != prof.qim_delta:
                 return StegoProfile(
@@ -870,16 +1084,18 @@ def _profile_from_config(config: EncodeConfig) -> StegoProfile:
                     qim_delta=config.qim_delta,
                     rs_nsym=prof.rs_nsym,
                     default_crf=config.crf or prof.default_crf,
+                    smooth=prof.smooth,
                 )
             return prof
     return StegoProfile(
         name="custom",
-        profile_id=2,
+        profile_id=4 if config.smooth else 2,
         block_size=config.block_size,
         bits_per_block=config.bits_per_block,
-        qim_delta=config.qim_delta or 18,
+        qim_delta=config.qim_delta or (12 if config.smooth else 18),
         rs_nsym=config.rs_nsym,
-        default_crf=config.crf or 18,
+        default_crf=config.crf or (16 if config.smooth else 18),
+        smooth=config.smooth,
     )
 
 
@@ -1003,6 +1219,7 @@ def encode_perceptual_file(
         "-hide_banner",
         "-loglevel",
         "error",
+        *build_hwaccel_decode_args(ffmpeg),
         "-i",
         str(cover),
         "-map",
@@ -1037,12 +1254,7 @@ def encode_perceptual_file(
         "0:v:0",
         "-map",
         "1:a?",
-        "-c:v",
-        "libx264",
-        "-crf",
-        str(resolved_crf),
-        "-preset",
-        "veryfast",
+        *build_video_encode_args(ffmpeg, config.vcodec, resolved_crf),
         "-pix_fmt",
         "yuv420p",
         "-color_range",
@@ -1129,7 +1341,11 @@ def encode_perceptual_file(
                         if len(raw_frame) < frame_size:
                             reader_eof = True
                             break
-                        pkt_idx = read_idx % unique_frames
+                        pkt_idx = (
+                            (read_idx * unique_frames) // target_embed_frames
+                            if profile.smooth
+                            else read_idx % unique_frames
+                        )
                         fut = executor.submit(_embed_frame_worker, (raw_frame[:y_size], pkt_idx))
                         pending.append((fut, raw_frame[y_size:]))
                         read_idx += 1
@@ -1160,7 +1376,11 @@ def encode_perceptual_file(
                 if len(raw_frame) < frame_size:
                     break
                 if frames_processed < target_embed_frames:
-                    pkt_idx = frames_processed % unique_frames
+                    pkt_idx = (
+                        (frames_processed * unique_frames) // target_embed_frames
+                        if profile.smooth
+                        else frames_processed % unique_frames
+                    )
                     y_mod = _embed_bytes_in_y_plane(raw_frame[:y_size], packets[pkt_idx], geom, channel_seed)
                     _write_all(writer.stdin, y_mod)
                     _write_all(writer.stdin, raw_frame[y_size:])
@@ -1253,7 +1473,10 @@ def _stream_info_perceptual(info: dict[str, Any], geom: StegoFrameGeometry) -> d
         "vcodec": info.get("vcodec"),
         "sample_rate": info.get("sample_rate", 0),
         "channels": info.get("channels", 0),
-        "pcm_fmt": f"qim-{prof.block_size}x{prof.block_size}-{prof.bits_per_block}b/d{prof.qim_delta}/rs{prof.rs_nsym}",
+        "pcm_fmt": (
+            f"{'smooth-qim' if prof.smooth else 'qim'}-{prof.block_size}x{prof.block_size}"
+            f"-{prof.bits_per_block}b/d{prof.qim_delta}/rs{prof.rs_nsym}"
+        ),
         "acodec": info.get("acodec", ""),
         "v_frame_bytes": geom.payload_cap,
         "a_frame_bytes": 0,
@@ -1267,6 +1490,7 @@ def _open_perceptual_y_reader(ffmpeg: str, video_path: Path) -> subprocess.Popen
         "-hide_banner",
         "-loglevel",
         "error",
+        *build_hwaccel_decode_args(ffmpeg),
         "-i",
         str(video_path),
         "-map",
@@ -1305,18 +1529,42 @@ def _open_and_detect_perceptual(
     y_size = width * height
     proc = _open_perceptual_y_reader(ffmpeg, video_path)
     assert proc.stdout is not None
+    smooth_ring: dict[int, deque[list[float]]] = {
+        g.profile.profile_id: deque(maxlen=3) for g in geoms if g.profile.smooth
+    }
     try:
         for _ in range(max_probe_frames):
             y_plane = _read_exact(proc.stdout, y_size)
             if len(y_plane) < y_size:
                 break
             for geom in geoms:
-                try:
-                    raw_bytes = _extract_bytes_from_y_plane(y_plane, geom, channel_seed)
-                    pkt = _decode_stego_packet(raw_bytes, geom)
-                    return geom, pkt, info, proc
-                except (RSUncorrectableError, ValueError):
-                    continue
+                if geom.profile.smooth:
+                    phases = _extract_phases_smooth_from_y_plane(y_plane, geom, channel_seed)
+                    raw_bytes = _phases_to_bytes(phases, geom.rs_total_bytes)
+                    try:
+                        pkt = _decode_stego_packet(raw_bytes, geom)
+                        return geom, pkt, info, proc
+                    except (RSUncorrectableError, ValueError):
+                        pass
+                    ring = smooth_ring[geom.profile.profile_id]
+                    ring.append(phases)
+                    if len(ring) >= 2:
+                        frames_list = list(ring)
+                        for k in (2, 3):
+                            if len(frames_list) >= k:
+                                comb = _soft_combine_phases_to_bytes(frames_list[-k:], geom.rs_total_bytes)
+                                try:
+                                    pkt = _decode_stego_packet(comb, geom)
+                                    return geom, pkt, info, proc
+                                except (RSUncorrectableError, ValueError):
+                                    continue
+                else:
+                    try:
+                        raw_bytes = _extract_bytes_from_y_plane(y_plane, geom, channel_seed)
+                        pkt = _decode_stego_packet(raw_bytes, geom)
+                        return geom, pkt, info, proc
+                    except (RSUncorrectableError, ValueError):
+                        continue
     except BaseException:
         _terminate_proc(proc)
         raise
@@ -1381,16 +1629,41 @@ def _collect_perceptual_blob(
             assert proc.stdout is not None
             y_size = info["width"] * info["height"]
             last_emit = 0.0
+            smooth_ring: deque[list[float]] = deque(maxlen=3)
+            is_smooth = geom.profile.smooth
             while len(packets) < expected_total:
                 y_plane = _read_exact(proc.stdout, y_size)
                 if len(y_plane) < y_size:
                     break
-                try:
-                    raw_bytes = _extract_bytes_from_y_plane(y_plane, geom, channel_seed)
-                    pkt = _decode_stego_packet(raw_bytes, geom)
-                except (RSUncorrectableError, ValueError):
-                    corrupt_skipped += 1
-                    continue
+                pkt: StegoFramePacket | None = None
+                if is_smooth:
+                    phases = _extract_phases_smooth_from_y_plane(y_plane, geom, channel_seed)
+                    raw_bytes = _phases_to_bytes(phases, geom.rs_total_bytes)
+                    try:
+                        pkt = _decode_stego_packet(raw_bytes, geom)
+                        smooth_ring.clear()
+                    except (RSUncorrectableError, ValueError):
+                        smooth_ring.append(phases)
+                        frames_list = list(smooth_ring)
+                        for k in (2, 3):
+                            if len(frames_list) >= k:
+                                comb = _soft_combine_phases_to_bytes(frames_list[-k:], geom.rs_total_bytes)
+                                try:
+                                    pkt = _decode_stego_packet(comb, geom)
+                                    smooth_ring.clear()
+                                    break
+                                except (RSUncorrectableError, ValueError):
+                                    continue
+                    if pkt is None:
+                        corrupt_skipped += 1
+                        continue
+                else:
+                    try:
+                        raw_bytes = _extract_bytes_from_y_plane(y_plane, geom, channel_seed)
+                        pkt = _decode_stego_packet(raw_bytes, geom)
+                    except (RSUncorrectableError, ValueError):
+                        corrupt_skipped += 1
+                        continue
                 if pkt.total_frames != expected_total:
                     corrupt_skipped += 1
                     continue

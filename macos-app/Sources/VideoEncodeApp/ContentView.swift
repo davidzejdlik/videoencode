@@ -434,7 +434,7 @@ struct ContentView: View {
                             }
                         }
                         Section("Cover Video Steganography") {
-                            ForEach([PresetOption.stegoSei, .stegoHigh, .stegoBalanced, .stegoRobust]) { option in
+                            ForEach([PresetOption.stegoSei, .stegoStealth, .stegoHigh, .stegoBalanced, .stegoRobust]) { option in
                                 Text(option.title).tag(option)
                             }
                         }
@@ -554,7 +554,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             outputPickerRow(
                 label: "Output",
-                placeholder: hasValidYouTubeURL ? "~/Downloads (original filename)" : "Original embedded filename",
+                placeholder: hasValidYouTubeURL ? "~/Downloads (original filename)" : "Next to video file (original filename)",
                 action: chooseDecodeOutputFolder
             )
 
@@ -1299,7 +1299,7 @@ struct ContentView: View {
         if let video = selectedFile {
             source = video.path
             label = video.lastPathComponent
-            resolvedOutput = outputURL
+            resolvedOutput = outputURL ?? video.deletingLastPathComponent()
         } else if hasValidYouTubeURL {
             source = trimmedURL
             label = trimmedURL
