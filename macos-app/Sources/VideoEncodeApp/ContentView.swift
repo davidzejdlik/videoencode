@@ -22,6 +22,11 @@ struct ContentView: View {
     @State private var stegoRepeats: Int = 2
     @State private var showPresetExplanation: Bool = true
     @State private var showHowItWorksSheet: Bool = false
+    @State private var showModelManagerSheet: Bool = false
+    @State private var modelsReport: ModelsListReportDTO?
+    @State private var isDownloadingModel: Bool = false
+    @State private var modelStatusText: String = ""
+    @State private var modelDownloadPercent: Double = 0.0
 
     @State private var youtubeURLText: String = ""
     @State private var outputURL: URL?
@@ -82,6 +87,14 @@ struct ContentView: View {
         .sheet(isPresented: $showHowItWorksSheet) {
             HowItWorksSheet()
         }
+        .sheet(isPresented: $showModelManagerSheet) {
+            ModelManagerSheet(
+                report: $modelsReport,
+                isDownloading: $isDownloadingModel,
+                statusText: $modelStatusText,
+                downloadPercent: $modelDownloadPercent
+            )
+        }
         .task(id: preset) {
             await loadCapacity()
         }
@@ -137,6 +150,14 @@ struct ContentView: View {
                         .padding(.vertical, 3)
                         .background(.quaternary, in: Capsule())
                 }
+                Button {
+                    showModelManagerSheet = true
+                } label: {
+                    Label("Models", systemImage: "square.and.arrow.down")
+                        .font(.caption.weight(.medium))
+                }
+                .controlSize(.small)
+                .help("Download or manage on-demand Tier 2 neural steganography models")
                 Button {
                     showHowItWorksSheet = true
                 } label: {
@@ -242,6 +263,10 @@ struct ContentView: View {
             Text(
                 preset.isStegoSEI
                     ? "Must be H.264 or HEVC. Video & audio streams are copied untouched (zero quality loss)."
+                    : preset == .stegoAudio
+                    ? "Video stream is copied untouched (-c:v copy); audio track carries the hidden FFT data."
+                    : preset == .stegoChroma
+                    ? "Audio & luma (Y) are untouched; only Cb/Cr chroma channels are lightly modified."
                     : "Audio is copied untouched; luma frames are lightly modified to survive re-encoding."
             )
             .font(.caption2)
@@ -433,14 +458,62 @@ struct ContentView: View {
                                 Text(option.title).tag(option)
                             }
                         }
-                        Section("Cover Video Steganography") {
-                            ForEach([PresetOption.stegoSei, .stegoStealth, .stegoHigh, .stegoBalanced, .stegoRobust]) { option in
+                        Section("Steganography — Tier 1 (Built-in DSP)") {
+                            ForEach([PresetOption.stegoSei, .stegoDsss, .stegoJnd, .stegoChroma, .stegoTemporal, .stegoStdm, .stegoJndWp, .stegoDwtSvd, .stegoIss, .stegoAudio, .stegoStealth, .stegoHigh, .stegoBalanced, .stegoRobust]) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                        Section("Steganography — Tier 2 (Neural / On-Demand)") {
+                            ForEach([PresetOption.stegoVideoseal, .stegoPixelseal]) { option in
                                 Text(option.title).tag(option)
                             }
                         }
                     }
                     .labelsHidden()
                     .frame(width: 280)
+                }
+
+                if let mid = preset.modelId {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            let modelEntry = modelsReport?.models.first(where: { $0.id == mid })
+                            let wStatus: String = {
+                                switch modelEntry?.weightStatus {
+                                case "cached_verified": return "Weights: Verified"
+                                case "corrupt_mismatch": return "Weights: Corrupt"
+                                case "not_downloaded": return "Weights: Not Downloaded"
+                                default: return "Weights: Checking…"
+                                }
+                            }()
+                            let rStatus: String = {
+                                guard let rt = modelsReport?.runtime else { return "Runtime: Checking…" }
+                                return rt.ready ? "Runtime: PyTorch \(rt.torchVersion ?? "?") (\(rt.device ?? "cpu"))" : "Runtime: Missing PyTorch"
+                            }()
+                            Text(wStatus).font(.caption2.weight(.medium)).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: Capsule())
+                            Text(rStatus).font(.caption2.weight(.medium)).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: Capsule())
+                            Spacer()
+                            Button("Manage Models…") {
+                                showModelManagerSheet = true
+                            }
+                            .controlSize(.small)
+                        }
+                        if let rt = modelsReport?.runtime, !rt.ready {
+                            HStack {
+                                Text(rt.setupCommand).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                                Button("Copy") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(rt.setupCommand, forType: .string)
+                                }.controlSize(.mini)
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                    .task(id: mid) {
+                        if let rep = try? await CLIRunner.shared.modelsList() {
+                            modelsReport = rep
+                        }
+                    }
                 }
 
                 Text(preset.subtitle)
@@ -1415,7 +1488,7 @@ private struct HowItWorksSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     sectionCard(
-                        title: "1. Compare the 4 Encoding Families",
+                        title: "1. Compare the Encoding Families",
                         icon: "square.grid.2x2"
                     ) {
                         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
@@ -1433,12 +1506,17 @@ private struct HowItWorksSheet: View {
                             modeRow("Raw Lossless", "1–16 GB/s", "No (exact copy)", "No (noise)")
                             modeRow("YouTube Synthetic", "16–420 KB/s", "Yes (even 360p)", "No (B/W grid)")
                             modeRow("Stego SEI (Bitstream)", "1–10+ MB/s", "No (remux only)", "Yes (identical!)")
-                            modeRow("Stego QIM (Perceptual)", "34–291 KB/s", "Yes (CRF 20–28)", "Yes (subtle)")
+                            modeRow("Stego Audio (FFT)", "~80 B/s", "Yes (AAC/audio)", "Yes (video 100% untouched!)")
+                            modeRow("Stego DSSS (Spread-Spec)", "~1.0 KB/s", "High (CRF ≤ 28)", "Near-invisible (±2 luma)")
+                            modeRow("Stego Temporal (GOP-4)", "~3.4 KB/s", "Medium (CRF ≤ 24)", "Very clean stills")
+                            modeRow("Stego JND (Adaptive)", "~8.9 KB/s", "Med–High (CRF ≤ 25)", "Flat/dark areas untouched!")
+                            modeRow("Stego Chroma (Cb/Cr)", "~13.6 KB/s", "Medium (CRF ≤ 24)", "Luma untouched (∞ dB)")
+                            modeRow("Stego QIM (Perceptual)", "33–291 KB/s", "Yes (CRF 20–28)", "Subtle–moderate")
                         }
                     }
 
                     sectionCard(
-                        title: "2. Stego SEI vs. Stego QIM — Which should I pick?",
+                        title: "2. Steganography Methods — Which should I pick?",
                         icon: "eye.slash"
                     ) {
                         bullet(
@@ -1446,16 +1524,32 @@ private struct HowItWorksSheet: View {
                             "Embeds encrypted data chunks inside standard H.264/HEVC metadata packets (SEI NALUs). Zero transcoding means instant speed, huge capacity, and 100% unchanged pixels. Best for AirDrop, USB, Drive, or direct downloads. Re-uploading to YouTube/WhatsApp strips it."
                         )
                         bullet(
-                            "Stego High (QIM 8×8, 3b/blk):",
-                            "Modulates tiny quadrant brightness patterns inside the luma (Y) channel (~291 KB/s). Best when you want high capacity inside a watchable clip with minimal re-encoding (CRF ≤ 20)."
+                            "Stego DSSS (Spatial + Temporal Spread-Spectrum):",
+                            "Spreads each bit across 192 balanced 2×2 chips in 3 shuffled 16×16 luma blocks held over 4 frames using Improved Spread Spectrum (±2 luma max). Near-invisible even on solid dark backgrounds and highly resilient to compression (~1.0 KB/s)."
                         )
                         bullet(
-                            "Stego Balanced (QIM 16×16, 3b/blk):",
-                            "Spreads 3 bits across larger 16×16 blocks with RS(255,191) error correction (~62 KB/s). Survives medium compression like CRF 25."
+                            "Stego JND (Content-Adaptive Texture Masking):",
+                            "Scores neighbor brightness contrast per 16×16 block and skips flat/dark areas completely (0 pixel change!). Only textured regions (fur, edges, detail) carry smooth sine QIM bits (~8.9 KB/s)."
                         )
                         bullet(
-                            "Stego Robust (QIM 16×16, 2b/blk):",
-                            "Uses wide spacing and strong RS(255,163) parity plus frame repeats (~34 KB/s). Built to survive harsh CRF 28 transcodes and aggressive re-encoding."
+                            "Stego Chroma (Cb/Cr Chrominance):",
+                            "Leaves the luma (Y) brightness plane 100% untouched and modulates only the U/V color channels with smooth 16×16 sine QIM, exploiting the eye's lower sensitivity to subtle color shifts (~13.6 KB/s)."
+                        )
+                        bullet(
+                            "Stego Temporal (Inter-Frame GOP-4):",
+                            "Encodes bits in subtle temporal differences across 4-frame groups ([f0+f1] − [f2+f3]) with a normalized 2D sine window, removing spatial blockiness from still frames and screenshots (~3.4 KB/s)."
+                        )
+                        bullet(
+                            "Stego Audio (FFT Frequency Pairs):",
+                            "Copies the video stream untouched (-c:v copy) and hides shortened RS(128,96) packets in audio FFT frequency-pair magnitudes (1.5–10.5 kHz) with a 16-bit sync word (~80 B/s). Requires a non-silent audio track."
+                        )
+                        bullet(
+                            "Stego Stealth (Smooth QIM 16×16, 2b/blk):",
+                            "Uses a zero-seam 2D sine window (Δ=12, RS 159) with circular-mean multi-frame combining across the whole frame (~32.7 KB/s)."
+                        )
+                        bullet(
+                            "Stego High / Balanced / Robust (Walsh-Hadamard QIM):",
+                            "Higher-capacity uniform luma QIM modes (34–291 KB/s) for denser files when slight texture noise on flat backgrounds is acceptable (survive CRF 22–28)."
                         )
                         Text("Tip: All stego modes automatically try zlib/lzma compression first, often multiplying effective capacity 2×–10× for text and documents.")
                             .font(.caption2)
@@ -1519,5 +1613,107 @@ private struct HowItWorksSheet: View {
             Text(lead).font(.caption.weight(.semibold))
             Text(body).font(.caption).foregroundStyle(.secondary)
         }
+    }
+}
+
+private struct ModelManagerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var report: ModelsListReportDTO?
+    @Binding var isDownloading: Bool
+    @Binding var statusText: String
+    @Binding var downloadPercent: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Neural Model Manager").font(.title3.weight(.semibold))
+                Spacer()
+                Button("Refresh") { Task { await refresh() } }.controlSize(.small)
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).controlSize(.small)
+            }
+            if let rep = report {
+                HStack {
+                    Text("Cache: \(rep.cacheDir)").font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer()
+                    Button("Reveal in Finder") {
+                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: rep.cacheDir)
+                    }.controlSize(.mini)
+                }
+                if rep.runtime.ready {
+                    Text("Runtime Ready: PyTorch \(rep.runtime.torchVersion ?? "?") (\(rep.runtime.device ?? "cpu"))")
+                        .font(.caption).foregroundStyle(.green)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("PyTorch runtime missing — install in managed venv:").font(.caption.weight(.medium))
+                        Text(rep.runtime.setupCommand).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
+                if isDownloading {
+                    HStack {
+                        ProgressView(value: downloadPercent, total: 100.0)
+                        Button("Cancel") { CLIRunner.shared.cancelModelDownload() }.controlSize(.small)
+                    }
+                }
+                if !statusText.isEmpty {
+                    Text(statusText).font(.caption).foregroundStyle(.secondary)
+                }
+                Divider()
+                ForEach(rep.models) { model in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(model.displayName) (\(model.license))").font(.subheadline.weight(.medium))
+                            Text("\(model.format) • \(Formatters.bytes(model.sizeBytes)) • \(model.weightStatus)")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if model.weightStatus == "cached_verified" {
+                            Button("Remove") {
+                                Task {
+                                    try? await CLIRunner.shared.modelsRemove(id: model.id)
+                                    await refresh()
+                                }
+                            }.disabled(isDownloading).controlSize(.small)
+                        } else {
+                            Button("Download") {
+                                Task { await download(model.id) }
+                            }.disabled(isDownloading).controlSize(.small)
+                        }
+                    }
+                    .padding(10)
+                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                }
+            } else {
+                ProgressView("Loading model registry…").frame(maxWidth: .infinity, alignment: .center)
+            }
+            Spacer()
+        }
+        .padding(20)
+        .frame(width: 560, height: 400)
+        .task { await refresh() }
+    }
+
+    private func refresh() async {
+        if let rep = try? await CLIRunner.shared.modelsList() {
+            report = rep
+        }
+    }
+
+    private func download(_ id: String) async {
+        isDownloading = true
+        downloadPercent = 0
+        statusText = "Downloading \(id)…"
+        do {
+            try await CLIRunner.shared.modelsDownload(id: id, onProgress: { ev in
+                DispatchQueue.main.async {
+                    if let pct = ev.percent { downloadPercent = pct }
+                    statusText = ev.message
+                }
+            })
+            statusText = "Downloaded and SHA-256 verified: \(id)"
+        } catch {
+            statusText = error.localizedDescription
+        }
+        isDownloading = false
+        await refresh()
     }
 }

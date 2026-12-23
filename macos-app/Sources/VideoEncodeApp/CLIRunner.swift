@@ -36,15 +36,27 @@ final class CLIRunner {
 
     private let decoder = JSONDecoder()
     private let stateLock = NSLock()
-    private var activeProcess: Process?
-    private var wasCancelled = false
+    private var activeMediaProcess: Process?
+    private var mediaCancelled = false
+    private var activeModelProcess: Process?
+    private var modelCancelled = false
 
     private init() {}
 
     func cancelCurrent() {
         stateLock.lock()
-        wasCancelled = true
-        let proc = activeProcess
+        mediaCancelled = true
+        let proc = activeMediaProcess
+        stateLock.unlock()
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    func cancelModelDownload() {
+        stateLock.lock()
+        modelCancelled = true
+        let proc = activeModelProcess
         stateLock.unlock()
         if let proc, proc.isRunning {
             proc.terminate()
@@ -117,6 +129,7 @@ final class CLIRunner {
     func run(
         arguments: [String],
         trackForCancel: Bool = true,
+        isModelOperation: Bool = false,
         onProgress: ((CLIProgressEvent) -> Void)? = nil,
         onLogLine: ((String) -> Void)? = nil
     ) async throws -> Data {
@@ -199,8 +212,13 @@ final class CLIRunner {
 
                 if trackForCancel {
                     self.stateLock.lock()
-                    self.activeProcess = process
-                    self.wasCancelled = false
+                    if isModelOperation {
+                        self.activeModelProcess = process
+                        self.modelCancelled = false
+                    } else {
+                        self.activeMediaProcess = process
+                        self.mediaCancelled = false
+                    }
                     self.stateLock.unlock()
                 }
 
@@ -210,7 +228,11 @@ final class CLIRunner {
                     stderrHandle.readabilityHandler = nil
                     if trackForCancel {
                         self.stateLock.lock()
-                        self.activeProcess = nil
+                        if isModelOperation {
+                            self.activeModelProcess = nil
+                        } else {
+                            self.activeMediaProcess = nil
+                        }
                         self.stateLock.unlock()
                     }
                     continuation.resume(throwing: error)
@@ -239,9 +261,15 @@ final class CLIRunner {
                 var cancelled = false
                 if trackForCancel {
                     self.stateLock.lock()
-                    cancelled = self.wasCancelled
-                    self.activeProcess = nil
-                    self.wasCancelled = false
+                    if isModelOperation {
+                        cancelled = self.modelCancelled
+                        self.activeModelProcess = nil
+                        self.modelCancelled = false
+                    } else {
+                        cancelled = self.mediaCancelled
+                        self.activeMediaProcess = nil
+                        self.mediaCancelled = false
+                    }
                     self.stateLock.unlock()
                 }
 
@@ -430,5 +458,36 @@ final class CLIRunner {
             as: CapacityResult.self,
             trackForCancel: false
         )
+    }
+
+    func modelsList() async throws -> ModelsListReportDTO {
+        try await runJSON(["models", "list"], as: ModelsListReportDTO.self, trackForCancel: false)
+    }
+
+    func modelsDownload(
+        id: String,
+        force: Bool = false,
+        onProgress: ((CLIProgressEvent) -> Void)? = nil,
+        onLogLine: ((String) -> Void)? = nil
+    ) async throws {
+        var args = ["models", "download", id, "--progress"]
+        if force { args.append("--force") }
+        _ = try await run(
+            arguments: args,
+            trackForCancel: true,
+            isModelOperation: true,
+            onProgress: onProgress,
+            onLogLine: onLogLine
+        )
+    }
+
+    func modelsRemove(id: String) async throws {
+        _ = try await run(arguments: ["models", "remove", id], trackForCancel: false)
+    }
+
+    func modelsVerify(id: String?) async throws {
+        var args = ["models", "verify"]
+        if let id { args.append(id) }
+        _ = try await run(arguments: args, trackForCancel: false)
     }
 }

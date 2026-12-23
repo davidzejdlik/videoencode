@@ -1,20 +1,31 @@
 pub mod dispatch;
 pub mod error;
+pub mod models;
 pub mod presets;
 pub mod progress;
 pub mod protocol;
 pub mod raw_codec;
 pub mod rs_codec;
+pub mod stego_audio;
+pub mod stego_chroma;
+pub mod stego_dsss;
+pub mod stego_dwt_svd;
 pub mod stego_envelope;
+pub mod stego_iss;
+pub mod stego_jnd;
+pub mod stego_jnd_wp;
+pub mod stego_neural;
 pub mod stego_qim;
 pub mod stego_sei;
+pub mod stego_stdm;
+pub mod stego_temporal;
 pub mod tools;
 pub mod youtube_codec;
 pub mod youtube_dl;
 
 pub use dispatch::{
-    capacity, decode, default_encode_output_path, encode, inspect, keygen, DecodeRequest,
-    EncodeRequest, KeygenResult,
+    capacity, decode, decode_with_hint, default_encode_output_path, encode, inspect,
+    inspect_with_hint, keygen, DecodeRequest, EncodeRequest, KeygenResult,
 };
 pub use error::{CoreError, Result};
 pub use presets::{

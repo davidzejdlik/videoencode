@@ -3,12 +3,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use videoencode_core::models;
 use videoencode_core::presets::{
     PRESET_NAMES, SUPPORTED_CONTAINERS, SUPPORTED_PCM_FMTS, SUPPORTED_PIX_FMTS, SUPPORTED_VCODECS,
 };
 use videoencode_core::{
-    build_config, capacity, decode, encode, inspect, keygen, CancelToken, ConfigOverrides,
-    CoreError, DecodeRequest, EncodeRequest, ProgressCb, ProgressEvent,
+    build_config, capacity, decode_with_hint, encode, inspect_with_hint, keygen, CancelToken,
+    ConfigOverrides, CoreError, DecodeRequest, EncodeRequest, ProgressCb, ProgressEvent,
 };
 
 #[derive(Parser)]
@@ -131,6 +132,10 @@ enum Commands {
         #[arg(long)]
         keyfile: Option<PathBuf>,
 
+        /// Optional preset hint to target a single decoder directly (skips auto-detection)
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(PRESET_NAMES))]
+        preset: Option<String>,
+
         /// Emit JSON output
         #[arg(long)]
         json: bool,
@@ -157,6 +162,10 @@ enum Commands {
         /// Path to 256-bit keyfile to decrypt stego payload
         #[arg(long)]
         keyfile: Option<PathBuf>,
+
+        /// Optional preset hint to target a single inspector directly (skips auto-detection)
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(PRESET_NAMES))]
+        preset: Option<String>,
 
         /// Emit JSON output
         #[arg(long)]
@@ -190,6 +199,56 @@ enum Commands {
 
         #[command(flatten)]
         cfg: ConfigArgs,
+    },
+
+    /// Manage on-demand Tier 2 neural steganography models and PyTorch runtime checks
+    Models {
+        #[command(subcommand)]
+        action: ModelsCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelsCommands {
+    /// List available neural models, local weight status, and PyTorch runtime status
+    List {
+        #[arg(long)]
+        verify: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify local weights and PyTorch/MPS/CPU runtime readiness (non-zero exit if unusable)
+    Check {
+        id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download a verified neural model on demand (pure-Rust TLS, pinned SHA-256)
+    Download {
+        id: String,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        progress: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Recompute SHA-256 checksums for cached model files
+    Verify {
+        id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a cached model directory
+    Remove {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the resolved model cache directory
+    Path {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -455,6 +514,7 @@ fn run(cli: Cli, cancel: &CancelToken) -> videoencode_core::Result<()> {
             password,
             password_prompt,
             keyfile,
+            preset,
             json,
             progress,
         } => {
@@ -465,7 +525,7 @@ fn run(cli: Cli, cancel: &CancelToken) -> videoencode_core::Result<()> {
                 None
             };
 
-            let res = decode(
+            let res = decode_with_hint(
                 DecodeRequest {
                     source: video,
                     output_path: output,
@@ -473,6 +533,7 @@ fn run(cli: Cli, cancel: &CancelToken) -> videoencode_core::Result<()> {
                     password: pw,
                     keyfile: kf,
                 },
+                preset.as_deref(),
                 Some(cancel),
                 cb_ref,
             )?;
@@ -536,10 +597,17 @@ fn run(cli: Cli, cancel: &CancelToken) -> videoencode_core::Result<()> {
             password,
             password_prompt,
             keyfile,
+            preset,
             json,
         } => {
             let (pw, kf) = resolve_secret_args(password, password_prompt, keyfile)?;
-            let res = inspect(&video, pw.as_deref(), kf.as_deref(), Some(cancel))?;
+            let res = inspect_with_hint(
+                &video,
+                pw.as_deref(),
+                kf.as_deref(),
+                preset.as_deref(),
+                Some(cancel),
+            )?;
 
             if json {
                 println!(
@@ -717,6 +785,106 @@ fn run(cli: Cli, cancel: &CancelToken) -> videoencode_core::Result<()> {
                     );
                     println!("Audio:     copied untouched from cover video (-c:a copy)");
                 }
+                "stego-dsss" => {
+                    println!(
+                        "Video:     {}x{} @ {} fps | DSSS 16x16 (T=4 temporal spread) | RS(255,{}) x{}",
+                        enc_cfg.width,
+                        enc_cfg.height,
+                        enc_cfg.fps,
+                        255 - enc_cfg.rs_nsym,
+                        enc_cfg.rs_codewords_per_frame()
+                    );
+                    println!("Audio:     copied untouched from cover video (-c:a copy)");
+                }
+                "stego-jnd" => {
+                    println!(
+                        "Video:     {}x{} @ {} fps | JND-masked smooth QIM 16x16 (d={}) | RS(255,{}) x{}",
+                        enc_cfg.width,
+                        enc_cfg.height,
+                        enc_cfg.fps,
+                        enc_cfg.qim_delta,
+                        255 - enc_cfg.rs_nsym,
+                        enc_cfg.rs_codewords_per_frame()
+                    );
+                    println!("Audio:     copied untouched from cover video (-c:a copy)");
+                }
+                "stego-chroma" => {
+                    println!(
+                        "Video:     {}x{} @ {} fps | Cb/Cr chroma smooth QIM 16x16 (d={}) | RS(255,{}) x{}",
+                        enc_cfg.width,
+                        enc_cfg.height,
+                        enc_cfg.fps,
+                        enc_cfg.qim_delta,
+                        255 - enc_cfg.rs_nsym,
+                        enc_cfg.rs_codewords_per_frame()
+                    );
+                    println!("Audio:     copied untouched from cover video (-c:a copy)");
+                }
+                "stego-temporal" => {
+                    println!(
+                        "Video:     {}x{} @ {} fps | Temporal 4-frame QIM 16x16 (d={}) | RS(255,{}) x{}",
+                        enc_cfg.width,
+                        enc_cfg.height,
+                        enc_cfg.fps,
+                        enc_cfg.qim_delta,
+                        255 - enc_cfg.rs_nsym,
+                        enc_cfg.rs_codewords_per_frame()
+                    );
+                    println!("Audio:     copied untouched from cover video (-c:a copy)");
+                }
+                "stego-stdm" => {
+                    println!(
+                        "Video:     {}x{} @ {} fps | STDM 16x16 quadrant-Walsh (d={}) | RS(255,{}) ({} f/pkt)",
+                        enc_cfg.width,
+                        enc_cfg.height,
+                        enc_cfg.fps,
+                        enc_cfg.qim_delta,
+                        255 - enc_cfg.rs_nsym,
+                        enc_cfg.frames_per_packet()
+                    );
+                    println!("Audio:     copied untouched from cover video (-c:a copy)");
+                }
+                "stego-jnd-wp" => {
+                    println!(
+                        "Video:     {}x{} @ {} fps | JND + Wet-Paper 8x20 GF(2) stripes (d={}) | RS(255,{}) ({} f/pkt)",
+                        enc_cfg.width,
+                        enc_cfg.height,
+                        enc_cfg.fps,
+                        enc_cfg.qim_delta,
+                        255 - enc_cfg.rs_nsym,
+                        enc_cfg.frames_per_packet()
+                    );
+                    println!("Audio:     copied untouched from cover video (-c:a copy)");
+                }
+                "stego-dwt-svd" => {
+                    println!(
+                        "Video:     {}x{} @ {} fps | Cb/Cr 8x8 Haar DWT + 4x4 Jacobi SVD diff (d={}) | RS(255,{}) ({} f/pkt)",
+                        enc_cfg.width,
+                        enc_cfg.height,
+                        enc_cfg.fps,
+                        enc_cfg.qim_delta,
+                        255 - enc_cfg.rs_nsym,
+                        enc_cfg.frames_per_packet()
+                    );
+                    println!("Audio:     copied untouched from cover video (-c:a copy)");
+                }
+                "stego-iss" => {
+                    println!(
+                        "Video:     {}x{} @ {} fps | Spatiotemporal 8x8x4 ISS quadrant-Walsh | RS(255,{}) ({} f/pkt)",
+                        enc_cfg.width,
+                        enc_cfg.height,
+                        enc_cfg.fps,
+                        255 - enc_cfg.rs_nsym,
+                        enc_cfg.frames_per_packet()
+                    );
+                    println!("Audio:     copied untouched from cover video (-c:a copy)");
+                }
+                "stego-audio" => {
+                    println!("Video:     stream-copied 100% untouched (-c:v copy)");
+                    println!(
+                        "Audio:     48 kHz stereo FFT pair-magnitude (6 bits/256-sample frame, RS(128,96))"
+                    );
+                }
                 _ => {
                     println!(
                         "Video:     {}x{} @ {} fps | {} ({} B/px) | {} in {}",
@@ -769,6 +937,166 @@ fn run(cli: Cli, cancel: &CancelToken) -> videoencode_core::Result<()> {
             );
             Ok(())
         }
+
+        Commands::Models { action } => match action {
+            ModelsCommands::List { verify, json } => {
+                let rep = models::list_models(verify);
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&rep)
+                            .map_err(|e| CoreError::Format(e.to_string()))?
+                    );
+                } else {
+                    println!("Cache dir: {}", rep.cache_dir);
+                    if rep.runtime.ready {
+                        println!(
+                            "Runtime:   Ready (PyTorch {}, device={}, videoseal_pkg={})",
+                            rep.runtime.torch_version.as_deref().unwrap_or("?"),
+                            rep.runtime.device.as_deref().unwrap_or("cpu"),
+                            rep.runtime.has_videoseal
+                        );
+                    } else {
+                        println!("Runtime:   Missing PyTorch runtime");
+                        println!("Setup:     {}", rep.runtime.setup_command);
+                    }
+                    for m in &rep.models {
+                        println!(
+                            "  - {:<14} {:<16} {:>9}  {:?}  [{}]",
+                            m.id,
+                            m.preset,
+                            fmt_bytes(m.size_bytes as f64),
+                            m.weight_status,
+                            m.license
+                        );
+                    }
+                }
+                Ok(())
+            }
+            ModelsCommands::Check { id, json } => {
+                let rep = models::check_models(id.as_deref())?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&rep)
+                            .map_err(|e| CoreError::Format(e.to_string()))?
+                    );
+                } else {
+                    println!("Cache dir: {}", rep.cache_dir);
+                    println!(
+                        "Runtime:   {}",
+                        if rep.runtime.ready {
+                            format!(
+                                "Ready (PyTorch {}, {})",
+                                rep.runtime.torch_version.as_deref().unwrap_or("?"),
+                                rep.runtime.device.as_deref().unwrap_or("cpu")
+                            )
+                        } else {
+                            format!("Missing — run: {}", rep.runtime.setup_command)
+                        }
+                    );
+                    for m in &rep.models {
+                        println!(
+                            "  - {:<14} weight={:?} usable={}",
+                            m.id,
+                            m.weight_status,
+                            m.usable.unwrap_or(false)
+                        );
+                    }
+                }
+                if rep.ok {
+                    Ok(())
+                } else {
+                    Err(CoreError::InvalidInput(
+                        "One or more neural models or the PyTorch runtime are not ready"
+                            .to_string(),
+                    ))
+                }
+            }
+            ModelsCommands::Download {
+                id,
+                force,
+                progress,
+                json,
+            } => {
+                let cb_ref: Option<&ProgressCb> = if progress {
+                    Some(&stderr_progress_cb)
+                } else {
+                    None
+                };
+                let res = models::download_model(&id, force, Some(cancel), cb_ref)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&res)
+                            .map_err(|e| CoreError::Format(e.to_string()))?
+                    );
+                } else {
+                    println!(
+                        "{}: {} ({} B, SHA-256 verified)",
+                        if res.already_cached {
+                            "Already cached"
+                        } else {
+                            "Downloaded"
+                        },
+                        res.local_path,
+                        res.size_bytes
+                    );
+                }
+                Ok(())
+            }
+            ModelsCommands::Verify { id, json } => {
+                let rep = models::verify_models(id.as_deref())?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&rep)
+                            .map_err(|e| CoreError::Format(e.to_string()))?
+                    );
+                } else {
+                    for r in &rep.results {
+                        println!("  - {:<14} {:?}", r.id, r.weight_status);
+                    }
+                }
+                if rep.ok {
+                    Ok(())
+                } else {
+                    Err(CoreError::Format(
+                        "One or more models are missing or failed SHA-256 verification".to_string(),
+                    ))
+                }
+            }
+            ModelsCommands::Remove { id, json } => {
+                let res = models::remove_model(&id)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&res)
+                            .map_err(|e| CoreError::Format(e.to_string()))?
+                    );
+                } else if res.removed {
+                    println!("Removed model {} from {}", res.id, res.path);
+                } else {
+                    println!("Model {} was not cached at {}", res.id, res.path);
+                }
+                Ok(())
+            }
+            ModelsCommands::Path { json } => {
+                let p = models::models_dir();
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "cache_dir": p.to_string_lossy()
+                        }))
+                        .map_err(|e| CoreError::Format(e.to_string()))?
+                    );
+                } else {
+                    println!("{}", p.display());
+                }
+                Ok(())
+            }
+        },
     }
 }
 

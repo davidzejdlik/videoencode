@@ -446,10 +446,7 @@ def _embed_bytes_smooth_in_y_plane(
     bit_pos = 0
     tv_min = _TV_MIN
     tv_max = _TV_MAX
-    tv_min_f = float(tv_min)
-    tv_max_f = float(tv_max)
     sumprod = math.sumprod
-    ceil = math.ceil
 
     for bi in range(n_active):
         if bit_pos >= total_bits:
@@ -484,51 +481,16 @@ def _embed_bytes_smooth_in_y_plane(
         if abs(dh) < 1e-6 and abs(dv) < 1e-6:
             continue
 
-        # Compute modified block with exact anti-clipping DC offset tracking
-        after_buf = [0.0] * (bs * bs)
-        min_after = 1e9
-        max_after = -1e9
         ro = base
-        idx = 0
         for r in range(bs):
             a_h = dh * w1[r]
             a_v = dv * w2[r]
+            row_bytes = bytearray(bs)
             for c in range(bs):
-                after = out[ro + c] + (a_h * w2[c] + a_v * w1[c])
-                after_buf[idx] = after
-                if after < min_after:
-                    min_after = after
-                if after > max_after:
-                    max_after = after
-                idx += 1
+                v = round(out[ro + c] + (a_h * w2[c] + a_v * w1[c]))
+                row_bytes[c] = tv_min if v < tv_min else (tv_max if v > tv_max else v)
+            out[ro : ro + bs] = row_bytes
             ro += width
-
-        dc = 0.0
-        if min_after < tv_min_f:
-            dc = float(ceil(tv_min_f - min_after))
-        elif max_after > tv_max_f:
-            dc = -float(ceil(max_after - tv_max_f))
-
-        ro = base
-        idx = 0
-        if dc:
-            for r in range(bs):
-                row_bytes = bytearray(bs)
-                for c in range(bs):
-                    v = round(after_buf[idx] + dc)
-                    row_bytes[c] = tv_min if v < tv_min else (tv_max if v > tv_max else v)
-                    idx += 1
-                out[ro : ro + bs] = row_bytes
-                ro += width
-        else:
-            for r in range(bs):
-                row_bytes = bytearray(bs)
-                for c in range(bs):
-                    v = round(after_buf[idx])
-                    row_bytes[c] = tv_min if v < tv_min else (tv_max if v > tv_max else v)
-                    idx += 1
-                out[ro : ro + bs] = row_bytes
-                ro += width
 
     return bytes(out)
 

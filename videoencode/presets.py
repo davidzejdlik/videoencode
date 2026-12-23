@@ -38,7 +38,23 @@ SUPPORTED_VCODECS = {
     "h264_videotoolbox",
     "hevc_videotoolbox",
 }
-SUPPORTED_MODES = {"raw", "youtube", "stego-sei", "stego-perceptual"}
+SUPPORTED_MODES = {
+    "raw",
+    "youtube",
+    "stego-sei",
+    "stego-perceptual",
+    "stego-dsss",
+    "stego-jnd",
+    "stego-chroma",
+    "stego-temporal",
+    "stego-audio",
+    "stego-stdm",
+    "stego-jnd-wp",
+    "stego-dwt-svd",
+    "stego-iss",
+    "stego-videoseal",
+    "stego-pixelseal",
+}
 YT_FRAME_HEADER_SIZE = 22  # struct("<4sBBBBIIHI")
 STG_FRAME_HEADER_SIZE = 22  # struct("<4sBBBBIIHI")
 SEI_NOMINAL_BYTES_PER_SEC = 1_000_000  # Nominal 1 MB/s spread for capacity reporting
@@ -102,7 +118,20 @@ class EncodeConfig:
             if self.v_frame_bytes <= 0:
                 raise ValueError("YouTube mode frame payload capacity must be positive")
             return
-        if self.mode == "stego-sei":
+        if self.mode in (
+            "stego-sei",
+            "stego-dsss",
+            "stego-jnd",
+            "stego-chroma",
+            "stego-temporal",
+            "stego-audio",
+            "stego-stdm",
+            "stego-jnd-wp",
+            "stego-dwt-svd",
+            "stego-iss",
+            "stego-videoseal",
+            "stego-pixelseal",
+        ):
             return
         if self.mode == "stego-perceptual":
             if self.block_size < 4 or self.block_size % 2 != 0:
@@ -143,7 +172,22 @@ class EncodeConfig:
 
     @property
     def bpp(self) -> int:
-        if self.mode in ("youtube", "stego-sei", "stego-perceptual"):
+        if self.mode in (
+            "youtube",
+            "stego-sei",
+            "stego-perceptual",
+            "stego-dsss",
+            "stego-jnd",
+            "stego-chroma",
+            "stego-temporal",
+            "stego-audio",
+            "stego-stdm",
+            "stego-jnd-wp",
+            "stego-dwt-svd",
+            "stego-iss",
+            "stego-videoseal",
+            "stego-pixelseal",
+        ):
             return 0
         return PIX_FMT_BPP[self.pix_fmt]
 
@@ -167,11 +211,61 @@ class EncodeConfig:
         if self.mode == "stego-perceptual":
             total_bytes = (self.grid_cols * self.grid_rows * self.bits_per_block) // 8
             return total_bytes // 255
+        if self.mode == "stego-dsss":
+            nb = self.grid_cols * self.grid_rows
+            return max(1, (nb // 3) // 2040) if nb >= 2040 else 0
+        if self.mode == "stego-jnd":
+            buckets = (self.grid_cols * self.grid_rows) // 5
+            return ((buckets * 2) // 8) // 255
+        if self.mode == "stego-chroma":
+            cw, ch = self.width // 2, self.height // 2
+            bs = max(1, self.block_size)
+            total_blocks = (cw // bs) * (ch // bs) * 2
+            return ((total_blocks * max(2, self.bits_per_block)) // 8) // 255
+        if self.mode == "stego-temporal":
+            return ((self.grid_cols * self.grid_rows) // 8) // 255
         return 0
 
     @property
     def samples_per_frame(self) -> int:
         return self.sample_rate // self.fps
+
+    @property
+    def frames_per_packet(self) -> int:
+        if self.mode in ("stego-dsss", "stego-temporal", "stego-iss"):
+            nb = (self.width // 8) * (self.height // 8)
+            return 48 if nb >= 24_000 else 60
+        if self.mode in ("stego-jnd", "stego-stdm"):
+            nb = (self.width // 16) * (self.height // 16)
+            return 48 if nb >= 6_000 else 60
+        if self.mode == "stego-jnd-wp":
+            return 60
+        if self.mode == "stego-chroma":
+            nb = ((self.width // 2) // 8) * ((self.height // 2) // 8) * 2
+            return 32 if nb >= 12_000 else 60
+        if self.mode == "stego-dwt-svd":
+            np = ((self.width // 2) // 16) * ((self.height // 2) // 8) * 2
+            return 48 if np >= 6_000 else 60
+        if self.mode in ("stego-videoseal", "stego-pixelseal"):
+            return 12
+        return 1
+
+    @property
+    def packet_payload_bytes(self) -> int:
+        if self.mode in (
+            "stego-dsss",
+            "stego-jnd",
+            "stego-chroma",
+            "stego-temporal",
+            "stego-stdm",
+            "stego-jnd-wp",
+            "stego-dwt-svd",
+            "stego-iss",
+        ):
+            return max(0, (255 - self.rs_nsym) - STG_FRAME_HEADER_SIZE)
+        if self.mode in ("stego-videoseal", "stego-pixelseal"):
+            return 12
+        return self.v_frame_bytes
 
     @property
     def v_frame_bytes(self) -> int:
@@ -181,14 +275,46 @@ class EncodeConfig:
         if self.mode == "stego-perceptual":
             rs_data = self.rs_codewords_per_frame * (255 - self.rs_nsym)
             return max(0, rs_data - STG_FRAME_HEADER_SIZE)
+        if self.mode in (
+            "stego-dsss",
+            "stego-jnd",
+            "stego-chroma",
+            "stego-temporal",
+            "stego-stdm",
+            "stego-jnd-wp",
+            "stego-dwt-svd",
+            "stego-iss",
+            "stego-videoseal",
+            "stego-pixelseal",
+        ):
+            return self.packet_payload_bytes // max(1, self.frames_per_packet)
         if self.mode == "stego-sei":
             return SEI_NOMINAL_BYTES_PER_SEC // max(1, self.fps)
+        if self.mode == "stego-audio":
+            return 0
         return self.width * self.height * self.bpp
 
     @property
     def a_frame_bytes(self) -> int:
-        if self.mode in ("youtube", "stego-sei", "stego-perceptual"):
+        if self.mode in (
+            "youtube",
+            "stego-sei",
+            "stego-perceptual",
+            "stego-dsss",
+            "stego-jnd",
+            "stego-chroma",
+            "stego-temporal",
+            "stego-stdm",
+            "stego-jnd-wp",
+            "stego-dwt-svd",
+            "stego-iss",
+            "stego-videoseal",
+            "stego-pixelseal",
+        ):
             return 0
+        if self.mode == "stego-audio":
+            bps = round(74.0 * 48_000.0 / (174.0 * 256.0))
+            return max(1, bps // max(1, self.fps))
         return self.samples_per_frame * self.channels * self.bps
 
     @property
@@ -197,6 +323,19 @@ class EncodeConfig:
 
     @property
     def video_bytes_per_sec(self) -> int:
+        if self.mode in (
+            "stego-dsss",
+            "stego-jnd",
+            "stego-chroma",
+            "stego-temporal",
+            "stego-stdm",
+            "stego-jnd-wp",
+            "stego-dwt-svd",
+            "stego-iss",
+            "stego-videoseal",
+            "stego-pixelseal",
+        ):
+            return (self.packet_payload_bytes * self.fps) // max(1, self.frames_per_packet)
         return self.v_frame_bytes * self.fps
 
     @property
@@ -414,6 +553,86 @@ PRESETS: dict[str, EncodeConfig] = {
         crf=16,
         smooth=True,
     ),
+    "stego-dsss": EncodeConfig(
+        width=1920, height=1080, fps=30, pix_fmt="yuv420p", vcodec="libx264",
+        container="mp4", sample_rate=48000, channels=2, pcm_fmt="s16le",
+        acodec="copy", mode="stego-dsss", block_size=8, rs_nsym=96,
+        min_frames=48, bits_per_block=1, qim_delta=0, crf=18, smooth=True,
+    ),
+    "stego-jnd": EncodeConfig(
+        width=1920, height=1080, fps=30, pix_fmt="yuv420p", vcodec="libx264",
+        container="mp4", sample_rate=48000, channels=2, pcm_fmt="s16le",
+        acodec="copy", mode="stego-jnd", block_size=16, rs_nsym=96,
+        min_frames=48, bits_per_block=1, qim_delta=160, crf=17, smooth=True,
+    ),
+    "stego-chroma": EncodeConfig(
+        width=1920, height=1080, fps=30, pix_fmt="yuv420p", vcodec="libx264",
+        container="mp4", sample_rate=48000, channels=2, pcm_fmt="s16le",
+        acodec="copy", mode="stego-chroma", block_size=8, rs_nsym=96,
+        min_frames=32, bits_per_block=1, qim_delta=80, crf=17, smooth=True,
+    ),
+    "stego-temporal": EncodeConfig(
+        width=1920, height=1080, fps=30, pix_fmt="yuv420p", vcodec="libx264",
+        container="mp4", sample_rate=48000, channels=2, pcm_fmt="s16le",
+        acodec="copy", mode="stego-temporal", block_size=8, rs_nsym=96,
+        min_frames=48, bits_per_block=2, qim_delta=4, crf=17, smooth=True,
+    ),
+    "stego-audio": EncodeConfig(
+        width=1920,
+        height=1080,
+        fps=30,
+        pix_fmt="yuv420p",
+        vcodec="libx264",
+        container="mp4",
+        sample_rate=48000,
+        channels=2,
+        pcm_fmt="f32le",
+        acodec="aac",
+        mode="stego-audio",
+        block_size=1,
+        rs_nsym=32,
+        min_frames=1,
+        bits_per_block=0,
+        qim_delta=0,
+        crf=18,
+        smooth=False,
+    ),
+    "stego-stdm": EncodeConfig(
+        width=1920, height=1080, fps=30, pix_fmt="yuv420p", vcodec="libx264",
+        container="mp4", sample_rate=48000, channels=2, pcm_fmt="s16le",
+        acodec="copy", mode="stego-stdm", block_size=16, rs_nsym=96,
+        min_frames=48, bits_per_block=1, qim_delta=128, crf=17, smooth=True,
+    ),
+    "stego-jnd-wp": EncodeConfig(
+        width=1920, height=1080, fps=30, pix_fmt="yuv420p", vcodec="libx264",
+        container="mp4", sample_rate=48000, channels=2, pcm_fmt="s16le",
+        acodec="copy", mode="stego-jnd-wp", block_size=16, rs_nsym=116,
+        min_frames=60, bits_per_block=1, qim_delta=128, crf=17, smooth=True,
+    ),
+    "stego-dwt-svd": EncodeConfig(
+        width=1920, height=1080, fps=30, pix_fmt="yuv420p", vcodec="libx264",
+        container="mp4", sample_rate=48000, channels=2, pcm_fmt="s16le",
+        acodec="copy", mode="stego-dwt-svd", block_size=8, rs_nsym=116,
+        min_frames=48, bits_per_block=1, qim_delta=64, crf=17, smooth=True,
+    ),
+    "stego-iss": EncodeConfig(
+        width=1920, height=1080, fps=30, pix_fmt="yuv420p", vcodec="libx264",
+        container="mp4", sample_rate=48000, channels=2, pcm_fmt="s16le",
+        acodec="copy", mode="stego-iss", block_size=8, rs_nsym=112,
+        min_frames=48, bits_per_block=1, qim_delta=0, crf=17, smooth=True,
+    ),
+    "stego-videoseal": EncodeConfig(
+        width=1920, height=1080, fps=30, pix_fmt="yuv420p", vcodec="libx264",
+        container="mp4", sample_rate=48000, channels=2, pcm_fmt="s16le",
+        acodec="copy", mode="stego-videoseal", block_size=16, rs_nsym=12,
+        min_frames=132, bits_per_block=0, qim_delta=0, crf=18, smooth=True,
+    ),
+    "stego-pixelseal": EncodeConfig(
+        width=1920, height=1080, fps=30, pix_fmt="yuv420p", vcodec="libx264",
+        container="mp4", sample_rate=48000, channels=2, pcm_fmt="s16le",
+        acodec="copy", mode="stego-pixelseal", block_size=16, rs_nsym=12,
+        min_frames=132, bits_per_block=0, qim_delta=0, crf=18, smooth=True,
+    ),
 }
 
 
@@ -443,7 +662,22 @@ def build_config(
     base = PRESETS[preset]
     resolved_mode = mode if mode is not None else base.mode
     resolved_pcm = pcm_fmt if pcm_fmt is not None else base.pcm_fmt
-    if resolved_mode in ("youtube", "stego-sei", "stego-perceptual"):
+    if resolved_mode in (
+        "youtube",
+        "stego-sei",
+        "stego-perceptual",
+        "stego-dsss",
+        "stego-jnd",
+        "stego-chroma",
+        "stego-temporal",
+        "stego-audio",
+        "stego-stdm",
+        "stego-jnd-wp",
+        "stego-dwt-svd",
+        "stego-iss",
+        "stego-videoseal",
+        "stego-pixelseal",
+    ):
         resolved_acodec = base.acodec
     else:
         if resolved_pcm not in PCM_FMT_TO_ACODEC:

@@ -47,10 +47,21 @@ pub enum PresetOption {
     Youtube4k,
     YoutubeSafe,
     StegoSei,
+    StegoDsss,
+    StegoJnd,
+    StegoChroma,
+    StegoTemporal,
+    StegoStdm,
+    StegoJndWp,
+    StegoDwtSvd,
+    StegoIss,
+    StegoAudio,
+    StegoStealth,
     StegoHigh,
     StegoBalanced,
     StegoRobust,
-    StegoStealth,
+    StegoVideoseal,
+    StegoPixelseal,
 }
 
 impl PresetOption {
@@ -64,16 +75,27 @@ impl PresetOption {
 
     pub const YOUTUBE_GROUP: [Self; 3] = [Self::Youtube, Self::Youtube4k, Self::YoutubeSafe];
 
-    pub const STEGO_GROUP: [Self; 5] = [
+    pub const STEGO_TIER1_GROUP: [Self; 14] = [
         Self::StegoSei,
+        Self::StegoDsss,
+        Self::StegoJnd,
+        Self::StegoChroma,
+        Self::StegoTemporal,
+        Self::StegoStdm,
+        Self::StegoJndWp,
+        Self::StegoDwtSvd,
+        Self::StegoIss,
+        Self::StegoAudio,
         Self::StegoStealth,
         Self::StegoHigh,
         Self::StegoBalanced,
         Self::StegoRobust,
     ];
 
+    pub const STEGO_TIER2_GROUP: [Self; 2] = [Self::StegoVideoseal, Self::StegoPixelseal];
+
     #[cfg(test)]
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 24] = [
         Self::Max,
         Self::EightKMax,
         Self::P1080Raw,
@@ -83,10 +105,21 @@ impl PresetOption {
         Self::Youtube4k,
         Self::YoutubeSafe,
         Self::StegoSei,
+        Self::StegoDsss,
+        Self::StegoJnd,
+        Self::StegoChroma,
+        Self::StegoTemporal,
+        Self::StegoStdm,
+        Self::StegoJndWp,
+        Self::StegoDwtSvd,
+        Self::StegoIss,
+        Self::StegoAudio,
         Self::StegoStealth,
         Self::StegoHigh,
         Self::StegoBalanced,
         Self::StegoRobust,
+        Self::StegoVideoseal,
+        Self::StegoPixelseal,
     ];
 
     pub fn id(self) -> &'static str {
@@ -100,10 +133,29 @@ impl PresetOption {
             Self::Youtube4k => "youtube-4k",
             Self::YoutubeSafe => "youtube-safe",
             Self::StegoSei => "stego-sei",
+            Self::StegoDsss => "stego-dsss",
+            Self::StegoJnd => "stego-jnd",
+            Self::StegoChroma => "stego-chroma",
+            Self::StegoTemporal => "stego-temporal",
+            Self::StegoStdm => "stego-stdm",
+            Self::StegoJndWp => "stego-jnd-wp",
+            Self::StegoDwtSvd => "stego-dwt-svd",
+            Self::StegoIss => "stego-iss",
+            Self::StegoAudio => "stego-audio",
             Self::StegoHigh => "stego-high",
             Self::StegoBalanced => "stego-balanced",
             Self::StegoRobust => "stego-robust",
             Self::StegoStealth => "stego-stealth",
+            Self::StegoVideoseal => "stego-videoseal",
+            Self::StegoPixelseal => "stego-pixelseal",
+        }
+    }
+
+    pub fn model_id(self) -> Option<&'static str> {
+        match self {
+            Self::StegoVideoseal => Some("videoseal-1.0"),
+            Self::StegoPixelseal => Some("pixelseal"),
+            _ => None,
         }
     }
 
@@ -111,10 +163,21 @@ impl PresetOption {
         matches!(
             self,
             Self::StegoSei
+                | Self::StegoDsss
+                | Self::StegoJnd
+                | Self::StegoChroma
+                | Self::StegoTemporal
+                | Self::StegoStdm
+                | Self::StegoJndWp
+                | Self::StegoDwtSvd
+                | Self::StegoIss
+                | Self::StegoAudio
                 | Self::StegoStealth
                 | Self::StegoHigh
                 | Self::StegoBalanced
                 | Self::StegoRobust
+                | Self::StegoVideoseal
+                | Self::StegoPixelseal
         )
     }
 
@@ -131,10 +194,22 @@ impl PresetOption {
                 "YouTube Synthetic (Survives Upload)"
             }
             Self::StegoSei
+            | Self::StegoDsss
+            | Self::StegoJnd
+            | Self::StegoChroma
+            | Self::StegoTemporal
+            | Self::StegoStdm
+            | Self::StegoJndWp
+            | Self::StegoDwtSvd
+            | Self::StegoIss
+            | Self::StegoAudio
             | Self::StegoStealth
             | Self::StegoHigh
             | Self::StegoBalanced
-            | Self::StegoRobust => "Cover Video Steganography",
+            | Self::StegoRobust => "Steganography — Tier 1 (Built-in DSP)",
+            Self::StegoVideoseal | Self::StegoPixelseal => {
+                "Steganography — Tier 2 (Neural / On-Demand)"
+            }
         }
     }
 
@@ -149,10 +224,21 @@ impl PresetOption {
             Self::Youtube4k => "YouTube 4K30 (.mp4)",
             Self::YoutubeSafe => "YouTube Safe 1080p (.mp4)",
             Self::StegoSei => "Stego SEI — Zero Re-encode (.mp4)",
+            Self::StegoDsss => "Stego DSSS — Spread-Spectrum (.mp4)",
+            Self::StegoJnd => "Stego JND — Texture-Masked (.mp4)",
+            Self::StegoChroma => "Stego Chroma — Cb/Cr Color Only (.mp4)",
+            Self::StegoTemporal => "Stego Temporal — Inter-Frame (.mp4)",
+            Self::StegoStdm => "Stego STDM — Spread-Transform QIM (.mp4)",
+            Self::StegoJndWp => "Stego JND-WP — Wet-Paper Syndrome (.mp4)",
+            Self::StegoDwtSvd => "Stego DWT-SVD — Chroma Haar/SVD (.mp4)",
+            Self::StegoIss => "Stego ISS — Spatiotemporal 8×8×4 (.mp4)",
+            Self::StegoAudio => "Stego Audio — Audio Track Only (.mp4)",
             Self::StegoHigh => "Stego High — QIM 8×8 (.mp4)",
             Self::StegoBalanced => "Stego Balanced — QIM 16×16 3b (.mp4)",
             Self::StegoRobust => "Stego Robust — QIM 16×16 2b (.mp4)",
             Self::StegoStealth => "Stego Stealth — Smooth QIM 16×16 (.mp4)",
+            Self::StegoVideoseal => "Stego VideoSeal v1.0 — Neural 256-bit (.mp4)",
+            Self::StegoPixelseal => "Stego PixelSeal — Neural Anti-Artifact (.mp4)",
         }
     }
 
@@ -164,10 +250,21 @@ impl PresetOption {
             | Self::Youtube4k
             | Self::YoutubeSafe
             | Self::StegoSei
+            | Self::StegoDsss
+            | Self::StegoJnd
+            | Self::StegoChroma
+            | Self::StegoTemporal
+            | Self::StegoStdm
+            | Self::StegoJndWp
+            | Self::StegoDwtSvd
+            | Self::StegoIss
+            | Self::StegoAudio
             | Self::StegoHigh
             | Self::StegoBalanced
             | Self::StegoStealth
-            | Self::StegoRobust => ".mp4",
+            | Self::StegoRobust
+            | Self::StegoVideoseal
+            | Self::StegoPixelseal => ".mp4",
         }
     }
 
@@ -186,6 +283,33 @@ impl PresetOption {
             Self::StegoSei => {
                 "Zero re-encoding H.264/HEVC SEI NALUs — 100% identical video (1–10+ MB/s)"
             }
+            Self::StegoDsss => {
+                "Spatial + temporal ISS spread-spectrum (±2 luma, T=4) — near-invisible (~1.0 KB/s @ 1080p)"
+            }
+            Self::StegoJnd => {
+                "Content-adaptive texture-masked smooth QIM — leaves flat dark areas untouched (~4.1 KB/s @ 1080p)"
+            }
+            Self::StegoChroma => {
+                "Cb/Cr chrominance smooth QIM — luma (Y) plane 100% untouched (~13.6 KB/s @ 1080p)"
+            }
+            Self::StegoTemporal => {
+                "Inter-frame 8×8×4 dual-Walsh modulation — minimal spatial contrast noise (~85 B/s @ 1080p)"
+            }
+            Self::StegoStdm => {
+                "16×16 3-mode quadrant-Walsh STDM (Δ=128, RS 159) — strong CRF survival & zero dark leakage"
+            }
+            Self::StegoJndWp => {
+                "16×16 JND wet-paper GF(2) striped syndrome coding (RS 139) — zero change on wet/dark blocks"
+            }
+            Self::StegoDwtSvd => {
+                "Cb/Cr 8×8 Haar DWT + paired 4×4 Jacobi SVD differential (RS 139) — Y plane 100% untouched"
+            }
+            Self::StegoIss => {
+                "8×8×4 quadrant-Walsh ISS host-interference cancellation (RS 143) — peak stealth & robustness"
+            }
+            Self::StegoAudio => {
+                "Audio-track FFT pair modulation — video stream 100% untouched (~80 B/s)"
+            }
             Self::StegoHigh => {
                 "8×8 luma QIM (3 bits/blk, Δ=22, RS 207) — max perceptual density (~291 KB/s @ 1080p)"
             }
@@ -197,6 +321,12 @@ impl PresetOption {
             }
             Self::StegoStealth => {
                 "Zero-seam 16×16 smooth sine QIM (2 bits/blk, Δ=12, RS 159) — near-invisible (~40 dB PSNR, ~32.7 KB/s @ 1080p)"
+            }
+            Self::StegoVideoseal => {
+                "Meta Video Seal v1.0 neural 256-bit (on-demand ~228 MB MIT, Python+PyTorch) — VS256 RS(32,20), >= 4.5s cover"
+            }
+            Self::StegoPixelseal => {
+                "Meta Pixel Seal neural 256-bit (on-demand ~1.24 GB MIT, Python+videoseal) — adversarial anti-artifact, >= 4.5s cover"
             }
         }
     }
@@ -218,6 +348,33 @@ impl PresetOption {
             Self::StegoSei => {
                 "Injects compressed/encrypted chunks into standard H.264/HEVC 'user_data_unregistered' SEI metadata packets right inside the existing video bitstream. Zero transcoding happens, so playback is instant and pixels are 100% unchanged."
             }
+            Self::StegoDsss => {
+                "Spreads each bit across 3 shuffled 16×16 luma blocks (192 balanced 2×2 chips) held over 4 consecutive frames using Improved Spread Spectrum (host-interference cancellation, ±2 luma shift). Virtually invisible even on flat dark backgrounds (~1.0 KB/s @ 1080p30)."
+            }
+            Self::StegoJnd => {
+                "Measures local neighbor brightness contrast per 16×16 block and skips flat or dark regions completely (zero pixel change!). Only textured regions (fur, edges, detail) carry smooth sine-windowed QIM bits (~4.1 KB/s @ 1080p30)."
+            }
+            Self::StegoChroma => {
+                "Leaves the luma (Y) brightness plane 100% untouched (PSNR_Y = ∞) and hides smooth 16×16 sine QIM bits solely in the Cb/Cr color channels, where the human eye is ~3–4× less sensitive (~13.6 KB/s @ 1080p30)."
+            }
+            Self::StegoTemporal => {
+                "Encodes bits across 4-frame 8×8×4 spatiotemporal cubes with a zero-DC [1,-1,-1,1] temporal basis and dual Walsh patterns, strictly skipping dark/flat pixels."
+            }
+            Self::StegoStdm => {
+                "Pools 16×16 quadrant-Walsh projections across 48/60 frames with mean-normalized dithered QIM (Δ=128) and zero-DC balanced pair diffusion, leaving dark/flat regions untouched."
+            }
+            Self::StegoJndWp => {
+                "Uses 255 RS-byte-aligned 8×20 wet-paper parity stripes solved via exact GF(2) elimination strictly over dry textured 16×16 blocks (Δ=128, RS 139)."
+            }
+            Self::StegoDwtSvd => {
+                "Leaves the luma (Y) plane 100% untouched and hides bits in the difference of largest singular values σ₁(A)−σ₁(B) of paired 4×4 Haar LL1 chrominance sub-blocks."
+            }
+            Self::StegoIss => {
+                "Applies Improved Spread Spectrum host-interference cancellation over 8×8×4 quadrant-Walsh spatiotemporal cubes (τ=[1,-1,-1,1]) with integer ±1/±2 shifts and strict dark-flat masking."
+            }
+            Self::StegoAudio => {
+                "Stream-copies the video untouched (-c:v copy) and hides shortened RS(128,96) packets inside the cover audio's FFT frequency-pair magnitudes (1.5–10.5 kHz) with a 16-bit sync word (~80 B/s). Requires a cover video with an audio track."
+            }
             Self::StegoHigh => {
                 "Adjusts subtle quadrant brightness patterns (Walsh-Hadamard QIM, 3 bits per 8×8 block, Δ=22) in the cover video's luma channel with key-seeded scrambling and RS(255,207) FEC. Highest hidden data density for light re-encoding (~291 KB/s @ 1080p30)."
             }
@@ -230,6 +387,12 @@ impl PresetOption {
             Self::StegoStealth => {
                 "Embeds 2 bits per 16×16 block using a zero-seam 2D sine window (Δ=12, RS 159) with anti-flicker consecutive packet cadence and circular-mean multi-frame soft-combining on decode. Near-invisible (~40 dB PSNR) while surviving light-to-medium H.264 re-encoding (~32.7 KB/s @ 1080p30)."
             }
+            Self::StegoVideoseal => {
+                "Packetizes your encrypted envelope into VS256 segments (12 B net + CRC-16 + RS(32,20) = 256 bits/segment) embedded by Meta's Video Seal v1.0 TorchScript model with a host-side BT.709 dark-flat ΔY safety gate. Requires on-demand weight download and Python+PyTorch runtime."
+            }
+            Self::StegoPixelseal => {
+                "Same VS256 multi-segment framing and host-side dark-flat safety gate using Meta's Pixel Seal adversarial anti-artifact model. Requires on-demand weight download and the videoseal Python package."
+            }
         }
     }
 
@@ -239,10 +402,21 @@ impl PresetOption {
                 "No (local exact copy)"
             }
             Self::StegoSei => "No — survives MP4/MKV remuxing only",
+            Self::StegoDsss => "High (H.264 CRF ≤ 28, soft temporal correlation)",
+            Self::StegoJnd => "Medium–High (H.264 CRF ≤ 25)",
+            Self::StegoChroma => "Medium (H.264 CRF ≤ 24, light chroma quant)",
+            Self::StegoTemporal => "Medium (H.264 CRF ≤ 24, -bf 0, fixed frame rate)",
+            Self::StegoStdm => "High (H.264 CRF ≤ 28, soft-erasure RS 159)",
+            Self::StegoJndWp => "Medium–High (H.264 CRF ≤ 26, wet-paper RS 139)",
+            Self::StegoDwtSvd => "Medium (H.264 CRF ≤ 25, chroma diff SVD)",
+            Self::StegoIss => "High (H.264 CRF ≤ 28, -bf 0, ISS cancellation)",
+            Self::StegoAudio => "Yes (survives AAC/re-encoding as long as audio kept)",
             Self::StegoHigh => "Light (H.264 CRF ≤ 22)",
             Self::StegoBalanced => "Medium (H.264 CRF ≤ 25)",
             Self::StegoRobust => "Harsh (H.264 CRF ≤ 28)",
             Self::StegoStealth => "Light–Medium (H.264 CRF ≤ 24, best with repeats ≥ 3)",
+            Self::StegoVideoseal => "Very High (neural + RS(32,20) VS256, >= 4.5s cover)",
+            Self::StegoPixelseal => "Very High (adversarial neural + RS(32,20) VS256)",
             Self::Youtube | Self::Youtube4k => "Yes (YouTube 1080p/4K)",
             Self::YoutubeSafe => "Yes (even 360p downscale)",
         }
@@ -256,6 +430,33 @@ impl PresetOption {
             Self::StegoSei => {
                 "Hiding large photos/files inside a video for direct sharing (Drive/AirDrop/USB)"
             }
+            Self::StegoDsss => {
+                "Maximum visual stealth for secret text/keys on flat dark or clean backgrounds"
+            }
+            Self::StegoJnd => {
+                "Videos with large flat/dark backgrounds (e.g., animations, night scenes) plus textured subjects"
+            }
+            Self::StegoChroma => {
+                "Preserving razor-sharp brightness/luma detail with moderate capacity"
+            }
+            Self::StegoTemporal => {
+                "Eliminating spatial block artifacts in still frames and screenshots"
+            }
+            Self::StegoStdm => {
+                "Balanced high-stealth messages that survive heavy H.264 re-encoding"
+            }
+            Self::StegoJndWp => {
+                "Strict wet-paper embedding on scenes with large flat or dark areas"
+            }
+            Self::StegoDwtSvd => {
+                "Leaving luma 100% unmodified while using differential chroma SVD"
+            }
+            Self::StegoIss => {
+                "Maximum stealth for short secrets and keys under CRF 28 re-encoding"
+            }
+            Self::StegoAudio => {
+                "Leaving video pixels 100% untouched when hiding short secret messages"
+            }
             Self::StegoHigh => {
                 "Hiding medium files inside an existing clip with minimal re-compression"
             }
@@ -267,6 +468,12 @@ impl PresetOption {
             }
             Self::StegoStealth => {
                 "Near-invisible steganography in clean videos with smooth skies, skin tones, or walls"
+            }
+            Self::StegoVideoseal => {
+                "Deep neural watermarking resilience on >= 4.5s clips (optional PyTorch + 228 MB model)"
+            }
+            Self::StegoPixelseal => {
+                "Highest perceptual neural stealth on >= 4.5s clips (optional videoseal + 1.24 GB model)"
             }
             Self::Youtube | Self::Youtube4k => "Dedicated data-storage videos on YouTube",
             Self::YoutubeSafe => "Maximum durability on platforms that aggressively downscale",

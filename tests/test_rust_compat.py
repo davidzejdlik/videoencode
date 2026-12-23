@@ -103,7 +103,7 @@ class TestRustPythonCrossCompat(unittest.TestCase):
         cls.rust_bin = _find_rust_binary()
         cls._cls_tmp = tempfile.TemporaryDirectory(prefix="venc_rust_compat_cls_")
         cls.cover_1080p = Path(cls._cls_tmp.name) / "cover_1080p.mp4"
-        _make_cover_video(cls.cover_1080p, width=1920, height=1080, duration=1.5, fps=30)
+        _make_cover_video(cls.cover_1080p, width=1920, height=1080, duration=2.0, fps=30)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -319,6 +319,32 @@ class TestRustPythonCrossCompat(unittest.TestCase):
                 secret_args=sec_args,
                 expected_stego_mode=preset,
                 expected_encrypted=is_enc,
+            )
+
+    def test_new_stego_modes_bidirectional_compat(self) -> None:
+        cases = [
+            ("stego-dsss", b"Secret DSSS payload!", "dsss.txt", ["--password", "dsss-pw-1"], "1"),
+            ("stego-jnd", b"Secret JND payload!", "jnd.txt", ["--password", "jnd-pw-2"], "1"),
+            ("stego-chroma", b"Secret CbCr payload!", "chroma.txt", ["--password", "chr-pw-3"], "1"),
+            ("stego-temporal", b"Secret GOP-4 payload!", "temp.txt", ["--password", "tmp-pw-4"], "1"),
+            ("stego-stdm", b"Secret STDM!", "stdm.txt", ["--password", "stdm-pw-6"], "1"),
+            ("stego-jnd-wp", b"Secret JND-WP!", "wp.txt", ["--password", "wp-pw-7"], "1"),
+            ("stego-dwt-svd", b"Hi!", "d.txt", ["--password", "dwt-pw-8"], "1"),
+            ("stego-iss", b"Secret ISS!", "iss.txt", ["--password", "iss-pw-9"], "1"),
+            ("stego-audio", b"Hi audio!", "audio.txt", ["--password", "aud-pw-5"], "1"),
+        ]
+        for preset, payload, fname, sec_args, reps in cases:
+            self._assert_bidirectional_file(
+                label=f"{preset}_pw",
+                payload=payload,
+                filename=fname,
+                encode_args_builder=lambda s, o, p=preset, sa=sec_args, r=reps: [
+                    "encode", str(s), "--cover", str(self.cover_1080p), "-o", str(o),
+                    "--preset", p, "--repeats", r, *sa,
+                ],
+                secret_args=sec_args,
+                expected_stego_mode=preset,
+                expected_encrypted=True,
             )
 
     def test_keygen_and_capacity_json_compat(self) -> None:

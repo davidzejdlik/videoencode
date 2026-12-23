@@ -15,11 +15,22 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from . import models as model_mgr
 from .presets import CONTAINER_EXT, PCM_FMT_BPS, PIX_FMT_BPP, PRESETS, SUPPORTED_VCODECS, build_config
 from .raw_codec import decode_file, encode_file, inspect_video
+from .stego_audio import decode_audio_video, encode_audio_file, inspect_audio_video
+from .stego_chroma import decode_chroma_video, encode_chroma_file, inspect_chroma_video
 from .stego_dct import decode_perceptual_video, encode_perceptual_file, inspect_perceptual_video
+from .stego_dsss import decode_dsss_video, encode_dsss_file, inspect_dsss_video
+from .stego_dwt_svd import decode_dwt_svd_video, encode_dwt_svd_file, inspect_dwt_svd_video
 from .stego_envelope import EnvelopeAuthError, generate_keyfile
+from .stego_iss import decode_iss_video, encode_iss_file, inspect_iss_video
+from .stego_jnd import decode_jnd_video, encode_jnd_file, inspect_jnd_video
+from .stego_jnd_wp import decode_jnd_wp_video, encode_jnd_wp_file, inspect_jnd_wp_video
+from .stego_neural import decode_neural_video, encode_neural_file, inspect_neural_video
 from .stego_sei import decode_sei_video, encode_sei_file, has_sei_payload, inspect_sei_video
+from .stego_stdm import decode_stdm_video, encode_stdm_file, inspect_stdm_video
+from .stego_temporal import decode_temporal_video, encode_temporal_file, inspect_temporal_video
 from .youtube_codec import decode_youtube_file, detect_youtube_profile, encode_youtube_file, inspect_youtube_video
 from .youtube_dl import download_youtube_video, is_url
 
@@ -205,7 +216,21 @@ def _cmd_encode(args: argparse.Namespace) -> int:
     cfg = _config_from_args(args)
     progress_cb = _stderr_progress_emitter if args.progress else None
 
-    if cfg.mode in ("stego-sei", "stego-perceptual"):
+    if cfg.mode in (
+        "stego-sei",
+        "stego-perceptual",
+        "stego-dsss",
+        "stego-jnd",
+        "stego-chroma",
+        "stego-temporal",
+        "stego-stdm",
+        "stego-jnd-wp",
+        "stego-dwt-svd",
+        "stego-iss",
+        "stego-videoseal",
+        "stego-pixelseal",
+        "stego-audio",
+    ):
         if not args.cover:
             raise ValueError(f"Preset {args.preset!r} requires --cover <video_file>")
         if args.text is None and args.input is None:
@@ -234,6 +259,134 @@ def _cmd_encode(args: argparse.Namespace) -> int:
                 text_data=args.text,
                 password=password,
                 keyfile=keyfile,
+                progress_cb=progress_cb,
+            )
+        elif cfg.mode == "stego-dsss":
+            stats = encode_dsss_file(
+                args.input,
+                cover_path,
+                out_path,
+                cfg,
+                text_data=args.text,
+                password=password,
+                keyfile=keyfile,
+                repeats=args.repeats,
+                crf=args.crf,
+                progress_cb=progress_cb,
+            )
+        elif cfg.mode == "stego-jnd":
+            stats = encode_jnd_file(
+                args.input,
+                cover_path,
+                out_path,
+                cfg,
+                text_data=args.text,
+                password=password,
+                keyfile=keyfile,
+                repeats=args.repeats,
+                crf=args.crf,
+                progress_cb=progress_cb,
+            )
+        elif cfg.mode == "stego-chroma":
+            stats = encode_chroma_file(
+                args.input,
+                cover_path,
+                out_path,
+                cfg,
+                text_data=args.text,
+                password=password,
+                keyfile=keyfile,
+                repeats=args.repeats,
+                crf=args.crf,
+                progress_cb=progress_cb,
+            )
+        elif cfg.mode == "stego-temporal":
+            stats = encode_temporal_file(
+                args.input,
+                cover_path,
+                out_path,
+                cfg,
+                text_data=args.text,
+                password=password,
+                keyfile=keyfile,
+                repeats=args.repeats,
+                crf=args.crf,
+                progress_cb=progress_cb,
+            )
+        elif cfg.mode == "stego-stdm":
+            stats = encode_stdm_file(
+                args.input,
+                cover_path,
+                out_path,
+                cfg,
+                text_data=args.text,
+                password=password,
+                keyfile=keyfile,
+                repeats=args.repeats,
+                crf=args.crf,
+                progress_cb=progress_cb,
+            )
+        elif cfg.mode == "stego-jnd-wp":
+            stats = encode_jnd_wp_file(
+                args.input,
+                cover_path,
+                out_path,
+                cfg,
+                text_data=args.text,
+                password=password,
+                keyfile=keyfile,
+                repeats=args.repeats,
+                crf=args.crf,
+                progress_cb=progress_cb,
+            )
+        elif cfg.mode == "stego-dwt-svd":
+            stats = encode_dwt_svd_file(
+                args.input,
+                cover_path,
+                out_path,
+                cfg,
+                text_data=args.text,
+                password=password,
+                keyfile=keyfile,
+                repeats=args.repeats,
+                crf=args.crf,
+                progress_cb=progress_cb,
+            )
+        elif cfg.mode == "stego-iss":
+            stats = encode_iss_file(
+                args.input,
+                cover_path,
+                out_path,
+                cfg,
+                text_data=args.text,
+                password=password,
+                keyfile=keyfile,
+                repeats=args.repeats,
+                crf=args.crf,
+                progress_cb=progress_cb,
+            )
+        elif cfg.mode in ("stego-videoseal", "stego-pixelseal"):
+            stats = encode_neural_file(
+                args.input,
+                cover_path,
+                out_path,
+                cfg,
+                text_data=args.text,
+                password=password,
+                keyfile=keyfile,
+                crf=args.crf,
+                progress_cb=progress_cb,
+            )
+        elif cfg.mode == "stego-audio":
+            stats = encode_audio_file(
+                args.input,
+                cover_path,
+                out_path,
+                cfg,
+                text_data=args.text,
+                password=password,
+                keyfile=keyfile,
+                repeats=args.repeats,
                 progress_cb=progress_cb,
             )
         else:
@@ -320,12 +473,37 @@ def _decode_any_local(
     force: bool,
     password: str | None,
     keyfile: Path | None,
+    preset_hint: str | None = None,
     progress_cb,
 ) -> dict:
     probed = _probe_once(local_path)
     if probed is None:
         return decode_file(local_path, output, force=force, progress_cb=progress_cb)
     raw_json, info = probed
+    if preset_hint:
+        hint_map = {
+            "stego-sei": lambda: decode_sei_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-high": lambda: decode_perceptual_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-balanced": lambda: decode_perceptual_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-robust": lambda: decode_perceptual_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-stealth": lambda: decode_perceptual_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-dsss": lambda: decode_dsss_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-jnd": lambda: decode_jnd_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-chroma": lambda: decode_chroma_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-temporal": lambda: decode_temporal_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-stdm": lambda: decode_stdm_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-jnd-wp": lambda: decode_jnd_wp_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-dwt-svd": lambda: decode_dwt_svd_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-iss": lambda: decode_iss_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-videoseal": lambda: decode_neural_video(local_path, "stego-videoseal", output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-pixelseal": lambda: decode_neural_video(local_path, "stego-pixelseal", output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "stego-audio": lambda: decode_audio_video(local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb),
+            "youtube": lambda: decode_youtube_file(local_path, output, force=force, stream_info=info, progress_cb=progress_cb),
+            "youtube-4k": lambda: decode_youtube_file(local_path, output, force=force, stream_info=info, progress_cb=progress_cb),
+            "youtube-safe": lambda: decode_youtube_file(local_path, output, force=force, stream_info=info, progress_cb=progress_cb),
+        }
+        if preset_hint in hint_map:
+            return hint_map[preset_hint]()
     # 1. Raw / FFV1 container
     if _is_raw_from_probe(raw_json):
         return decode_file(
@@ -360,31 +538,63 @@ def _decode_any_local(
                 stream_info=info,
                 progress_cb=progress_cb,
             )
-    # 4. Perceptual QIM stego
+    # 4. Perceptual QIM stego, then JND / Chroma / DSSS / Temporal / Audio
+    first_err: ValueError | None = None
+    for decoder in (
+        lambda: decode_perceptual_video(
+            local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb
+        ),
+        lambda: decode_jnd_video(
+            local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb
+        ),
+        lambda: decode_chroma_video(
+            local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb
+        ),
+        lambda: decode_dsss_video(
+            local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb
+        ),
+        lambda: decode_temporal_video(
+            local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb
+        ),
+        lambda: decode_stdm_video(
+            local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb
+        ),
+        lambda: decode_jnd_wp_video(
+            local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb
+        ),
+        lambda: decode_dwt_svd_video(
+            local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb
+        ),
+        lambda: decode_iss_video(
+            local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb
+        ),
+        lambda: (
+            decode_audio_video(
+                local_path, output, force=force, password=password, keyfile=keyfile, stream_info=info, progress_cb=progress_cb
+            )
+            if info.get("acodec")
+            else (_ for _ in ()).throw(ValueError("no audio track"))
+        ),
+    ):
+        try:
+            return decoder()
+        except EnvelopeAuthError:
+            raise
+        except ValueError as err:
+            if first_err is None:
+                first_err = err
+    # 5. Synthetic YouTube luma-block fallback (preserves leading-black-frame recovery)
     try:
-        return decode_perceptual_video(
+        return decode_youtube_file(
             local_path,
             output,
             force=force,
-            password=password,
-            keyfile=keyfile,
             stream_info=info,
             progress_cb=progress_cb,
         )
-    except EnvelopeAuthError:
-        raise
-    except ValueError as qim_err:
-        # 5. Synthetic YouTube luma-block fallback (preserves leading-black-frame recovery)
-        try:
-            return decode_youtube_file(
-                local_path,
-                output,
-                force=force,
-                stream_info=info,
-                progress_cb=progress_cb,
-            )
-        except ValueError:
-            raise qim_err
+    except ValueError:
+        assert first_err is not None
+        raise first_err
 
 
 def _inspect_any_local(
@@ -392,11 +602,37 @@ def _inspect_any_local(
     *,
     password: str | None,
     keyfile: Path | None,
+    preset_hint: str | None = None,
 ) -> tuple[str, dict]:
     probed = _probe_once(local_path)
     if probed is None:
         return "raw", inspect_video(local_path)
     raw_json, info = probed
+    if preset_hint:
+        hint_map = {
+            "stego-sei": ("stego-sei", lambda: inspect_sei_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-high": ("stego-perceptual", lambda: inspect_perceptual_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-balanced": ("stego-perceptual", lambda: inspect_perceptual_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-robust": ("stego-perceptual", lambda: inspect_perceptual_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-stealth": ("stego-perceptual", lambda: inspect_perceptual_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-dsss": ("stego-dsss", lambda: inspect_dsss_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-jnd": ("stego-jnd", lambda: inspect_jnd_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-chroma": ("stego-chroma", lambda: inspect_chroma_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-temporal": ("stego-temporal", lambda: inspect_temporal_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-stdm": ("stego-stdm", lambda: inspect_stdm_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-jnd-wp": ("stego-jnd-wp", lambda: inspect_jnd_wp_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-dwt-svd": ("stego-dwt-svd", lambda: inspect_dwt_svd_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-iss": ("stego-iss", lambda: inspect_iss_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "stego-videoseal": ("stego-videoseal", lambda: inspect_neural_video(local_path, "stego-videoseal", password=password, keyfile=keyfile, stream_info=info)),
+            "stego-pixelseal": ("stego-pixelseal", lambda: inspect_neural_video(local_path, "stego-pixelseal", password=password, keyfile=keyfile, stream_info=info)),
+            "stego-audio": ("stego-audio", lambda: inspect_audio_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+            "youtube": ("youtube", lambda: inspect_youtube_video(local_path, stream_info=info)),
+            "youtube-4k": ("youtube", lambda: inspect_youtube_video(local_path, stream_info=info)),
+            "youtube-safe": ("youtube", lambda: inspect_youtube_video(local_path, stream_info=info)),
+        }
+        if preset_hint in hint_map:
+            kind, fn = hint_map[preset_hint]
+            return kind, fn()
     if _is_raw_from_probe(raw_json):
         return "raw", inspect_video(local_path, probe_data=raw_json)
     if info["vcodec"] in ("h264", "hevc") and has_sei_payload(local_path, stream_info=info):
@@ -413,26 +649,45 @@ def _inspect_any_local(
             pass
         else:
             return "youtube", inspect_youtube_video(local_path, stream_info=info)
-    try:
-        return "stego-perceptual", inspect_perceptual_video(
-            local_path,
-            password=password,
-            keyfile=keyfile,
-            stream_info=info,
-        )
-    except EnvelopeAuthError:
-        raise
-    except ValueError as qim_err:
+    first_err: ValueError | None = None
+    for kind, inspector in (
+        ("stego-perceptual", lambda: inspect_perceptual_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+        ("stego-jnd", lambda: inspect_jnd_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+        ("stego-chroma", lambda: inspect_chroma_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+        ("stego-dsss", lambda: inspect_dsss_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+        ("stego-temporal", lambda: inspect_temporal_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+        ("stego-stdm", lambda: inspect_stdm_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+        ("stego-jnd-wp", lambda: inspect_jnd_wp_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+        ("stego-dwt-svd", lambda: inspect_dwt_svd_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+        ("stego-iss", lambda: inspect_iss_video(local_path, password=password, keyfile=keyfile, stream_info=info)),
+        (
+            "stego-audio",
+            lambda: (
+                inspect_audio_video(local_path, password=password, keyfile=keyfile, stream_info=info)
+                if info.get("acodec")
+                else (_ for _ in ()).throw(ValueError("no audio track"))
+            ),
+        ),
+    ):
         try:
-            return "youtube", inspect_youtube_video(local_path, stream_info=info)
-        except ValueError:
-            raise qim_err
+            return kind, inspector()
+        except EnvelopeAuthError:
+            raise
+        except ValueError as err:
+            if first_err is None:
+                first_err = err
+    try:
+        return "youtube", inspect_youtube_video(local_path, stream_info=info)
+    except ValueError:
+        assert first_err is not None
+        raise first_err
 
 
 def _cmd_decode(args: argparse.Namespace) -> int:
     progress_cb = _stderr_progress_emitter if args.progress else None
     password, keyfile = _resolve_secret_args(args)
     source = args.video
+    preset_hint = getattr(args, "preset", None)
     if is_url(source):
         with tempfile.TemporaryDirectory(prefix="videoencode_yt_") as td:
             downloaded, _dl_info = download_youtube_video(source, td, progress_cb=progress_cb)
@@ -442,6 +697,7 @@ def _cmd_decode(args: argparse.Namespace) -> int:
                 force=args.force,
                 password=password,
                 keyfile=keyfile,
+                preset_hint=preset_hint,
                 progress_cb=progress_cb,
             )
             stats["video_path"] = source
@@ -453,6 +709,7 @@ def _cmd_decode(args: argparse.Namespace) -> int:
             force=args.force,
             password=password,
             keyfile=keyfile,
+            preset_hint=preset_hint,
             progress_cb=progress_cb,
         )
 
@@ -512,16 +769,31 @@ def _cmd_decode(args: argparse.Namespace) -> int:
 def _cmd_info(args: argparse.Namespace) -> int:
     password, keyfile = _resolve_secret_args(args)
     source = args.video
+    preset_hint = getattr(args, "preset", None)
     if is_url(source):
         with tempfile.TemporaryDirectory(prefix="videoencode_yt_") as td:
             downloaded, _dl_info = download_youtube_video(source, td)
-            kind, info = _inspect_any_local(downloaded, password=password, keyfile=keyfile)
+            kind, info = _inspect_any_local(downloaded, password=password, keyfile=keyfile, preset_hint=preset_hint)
             info["stream"]["video_path"] = source
     else:
-        kind, info = _inspect_any_local(Path(source), password=password, keyfile=keyfile)
+        kind, info = _inspect_any_local(Path(source), password=password, keyfile=keyfile, preset_hint=preset_hint)
 
     s = info["stream"]
-    if kind in ("stego-sei", "stego-perceptual"):
+    if kind in (
+        "stego-sei",
+        "stego-perceptual",
+        "stego-dsss",
+        "stego-jnd",
+        "stego-chroma",
+        "stego-temporal",
+        "stego-stdm",
+        "stego-jnd-wp",
+        "stego-dwt-svd",
+        "stego-iss",
+        "stego-videoseal",
+        "stego-pixelseal",
+        "stego-audio",
+    ):
         env = info["envelope"]
         if args.json:
             payload = {
@@ -600,9 +872,23 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
 def _cmd_capacity(args: argparse.Namespace) -> int:
     cfg = _config_from_args(args)
     duration = float(args.duration)
-    v_bps = cfg.video_bytes_per_sec * 8
-    a_bps = cfg.audio_bytes_per_sec * 8
-    total_bps = cfg.total_bytes_per_sec * 8
+    if cfg.mode in (
+        "stego-dsss",
+        "stego-jnd",
+        "stego-chroma",
+        "stego-temporal",
+        "stego-stdm",
+        "stego-jnd-wp",
+        "stego-dwt-svd",
+        "stego-iss",
+        "stego-videoseal",
+        "stego-pixelseal",
+    ):
+        v_bps = (cfg.packet_payload_bytes * cfg.fps * 8.0) / max(1, cfg.frames_per_packet)
+    else:
+        v_bps = float(cfg.video_bytes_per_sec * 8)
+    a_bps = float(cfg.audio_bytes_per_sec * 8)
+    total_bps = v_bps + a_bps
     total_bytes = cfg.total_bytes_per_sec * duration
     if args.json:
         payload = {
@@ -695,6 +981,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dec.add_argument("--password", help="Passphrase to decrypt encrypted stego payload")
     p_dec.add_argument("--password-prompt", action="store_true", help="Prompt interactively for passphrase")
     p_dec.add_argument("--keyfile", help="Path to 256-bit keyfile to decrypt stego payload")
+    p_dec.add_argument("--preset", choices=sorted(PRESETS.keys()), help="Optional preset hint to target a single decoder directly")
     p_dec.add_argument("--json", action="store_true", help="Emit JSON output")
     p_dec.add_argument("--progress", action="store_true", help="Emit PROGRESS JSON lines to stderr")
     p_dec.set_defaults(func=_cmd_decode)
@@ -704,6 +991,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_info.add_argument("--password", help="Passphrase to decrypt encrypted stego payload")
     p_info.add_argument("--password-prompt", action="store_true", help="Prompt interactively for passphrase")
     p_info.add_argument("--keyfile", help="Path to 256-bit keyfile to decrypt stego payload")
+    p_info.add_argument("--preset", choices=sorted(PRESETS.keys()), help="Optional preset hint to target a single inspector directly")
     p_info.add_argument("--json", action="store_true", help="Emit JSON output")
     p_info.set_defaults(func=_cmd_info)
 
@@ -724,7 +1012,93 @@ def build_parser() -> argparse.ArgumentParser:
     _add_config_args(p_cap)
     p_cap.set_defaults(func=_cmd_capacity)
 
+    p_models = sub.add_parser("models", help="Manage on-demand Tier 2 neural models and runtime checks")
+    m_sub = p_models.add_subparsers(dest="models_action", required=True)
+    pm_list = m_sub.add_parser("list", help="List available models and readiness status")
+    pm_list.add_argument("--verify", action="store_true")
+    pm_list.add_argument("--json", action="store_true")
+    pm_list.set_defaults(func=_cmd_models_list)
+    pm_check = m_sub.add_parser("check", help="Verify weights and PyTorch runtime")
+    pm_check.add_argument("id", nargs="?")
+    pm_check.add_argument("--json", action="store_true")
+    pm_check.set_defaults(func=_cmd_models_check)
+    pm_dl = m_sub.add_parser("download", help="Download a neural model with pinned SHA-256 verification")
+    pm_dl.add_argument("id")
+    pm_dl.add_argument("--force", action="store_true")
+    pm_dl.add_argument("--progress", action="store_true")
+    pm_dl.add_argument("--json", action="store_true")
+    pm_dl.set_defaults(func=_cmd_models_download)
+    pm_ver = m_sub.add_parser("verify", help="Recompute SHA-256 checksums on cached files")
+    pm_ver.add_argument("id", nargs="?")
+    pm_ver.add_argument("--json", action="store_true")
+    pm_ver.set_defaults(func=_cmd_models_verify)
+    pm_rm = m_sub.add_parser("remove", help="Remove a cached model directory")
+    pm_rm.add_argument("id")
+    pm_rm.add_argument("--json", action="store_true")
+    pm_rm.set_defaults(func=_cmd_models_remove)
+    pm_path = m_sub.add_parser("path", help="Print resolved model cache directory")
+    pm_path.add_argument("--json", action="store_true")
+    pm_path.set_defaults(func=_cmd_models_path)
+
     return parser
+
+
+def _cmd_models_list(args: argparse.Namespace) -> int:
+    rep = model_mgr.list_models(verify_hash=args.verify)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+        return 0
+    print(f"Cache dir: {rep['cache_dir']}")
+    rt = rep["runtime"]
+    print(f"Runtime:   {'Ready (PyTorch ' + str(rt['torch_version']) + ', ' + str(rt['device']) + ')' if rt['ready'] else 'Missing PyTorch runtime'}")
+    for m in rep["models"]:
+        print(f"  - {m['id']:<14} {m['preset']:<16} {_fmt_bytes(m['size_bytes']):>9}  {m['weight_status']}  [{m['license']}]")
+    return 0
+
+
+def _cmd_models_check(args: argparse.Namespace) -> int:
+    rep = model_mgr.check_models(args.id)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+    else:
+        print(f"Cache dir: {rep['cache_dir']}")
+        print(f"OK:        {rep['ok']}")
+    return 0 if rep["ok"] else 1
+
+
+def _cmd_models_download(args: argparse.Namespace) -> int:
+    cb = _stderr_progress_emitter if args.progress else None
+    res = model_mgr.download_model(args.id, force=args.force, progress_cb=cb)
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"{'Already cached' if res['already_cached'] else 'Downloaded'}: {res['local_path']} ({res['size_bytes']} B, SHA-256 verified)")
+    return 0
+
+
+def _cmd_models_verify(args: argparse.Namespace) -> int:
+    rep = model_mgr.verify_models(args.id)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+    return 0 if rep["ok"] else 1
+
+
+def _cmd_models_remove(args: argparse.Namespace) -> int:
+    res = model_mgr.remove_model(args.id)
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"{'Removed' if res['removed'] else 'Not cached'}: {res['path']}")
+    return 0
+
+
+def _cmd_models_path(args: argparse.Namespace) -> int:
+    p = str(model_mgr.models_dir())
+    if args.json:
+        print(json.dumps({"cache_dir": p}, indent=2))
+    else:
+        print(p)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
