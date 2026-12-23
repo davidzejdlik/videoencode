@@ -804,7 +804,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             rs_nsym: 96,
             min_frames: 32,
             bits_per_block: 1,
-            qim_delta: 80,
+            qim_delta: 96,
             crf: 17,
             smooth: true,
         },

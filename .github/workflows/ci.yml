@@ -69,7 +69,7 @@ jobs:
 
       - name: Run Rust workspace tests
         working-directory: rust
-        run: cargo test --workspace
+        run: cargo test --workspace --release
 
       - name: Build release CLI
         working-directory: rust

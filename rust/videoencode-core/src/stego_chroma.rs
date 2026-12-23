@@ -35,7 +35,7 @@ pub const CHROMA_PROFILE_ID: u8 = 1;
 pub const CHROMA_HDR_SIZE: usize = STD_HDR_SIZE;
 pub const CHROMA_BLOCK_SIZE: usize = 8; // 8x8 chroma = 16x16 luma footprint
 pub const CHROMA_BITS_PER_BLOCK: usize = 1;
-pub const CHROMA_QIM_DELTA: u32 = 80;
+pub const CHROMA_QIM_DELTA: u32 = 96;
 pub const CHROMA_RS_NSYM: usize = 96;
 const CHROMA_CODEWORD_BITS: usize = STD_CODEWORD_BITS; // 2040
 const CHROMA_E_COARSE_HI: f64 = 4.0;

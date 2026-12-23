@@ -231,7 +231,7 @@ fn embed_gop_v2(
         }
 
         // 2 orthogonal spatial modes per cube (diag + LR)
-        let alpha = 2;
+        let alpha = if min_mean >= 48.0 { 4 } else { 3 };
         let bit_base = (perm_slot * 2 + g_off) % TEMP_CODEWORD_BITS;
         let b0 = (packet_bytes[bit_base >> 3] >> (7 - (bit_base & 7))) & 1;
         let b1_idx = (bit_base + 1) % TEMP_CODEWORD_BITS;
@@ -255,7 +255,7 @@ fn embed_gop_v2(
             for r in 0..8 {
                 for c in 0..8 {
                     let sp = s0 * walsh_8_diag(r, c) + s1 * walsh_8_lr(c);
-                    let d = (sp * tt).clamp(-4, 4);
+                    let d = (sp * tt).clamp(-6, 6);
                     frame[ro + c] = (i32::from(frame[ro + c]) + d).clamp(TV_MIN, TV_MAX) as u8;
                 }
                 ro += width;
