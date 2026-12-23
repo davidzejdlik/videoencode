@@ -8,6 +8,7 @@ pub mod raw_codec;
 pub mod rs_codec;
 pub mod stego_audio;
 pub mod stego_chroma;
+pub(crate) mod stego_common;
 pub mod stego_dsss;
 pub mod stego_dwt_svd;
 pub mod stego_envelope;

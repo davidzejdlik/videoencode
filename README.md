@@ -1,6 +1,6 @@
 # videoencode
 
-Fast native Rust core engine, CLI (`videoencode`), and cross-platform Windows & Linux desktop GUI (`videoencode-gui`) — alongside the pure-Python 3 reference implementation (`videoencode.py`) and native macOS SwiftUI app (`macos-app/`) — for packing arbitrary binary files into video and audio streams:
+Fast native Rust core engine, CLI (`videoencode`), cross-platform Windows & Linux desktop GUI (`videoencode-gui`), and native macOS SwiftUI app (`macos-app/`) for packing arbitrary binary files into video and audio streams:
 
 1. **Raw lossless maximum-bitrate mode** (`.nut` / `.mkv`) — packs bytes into raw/FFV1 video + uncompressed PCM audio for 100% bit-exact local storage.
 2. **YouTube-resilient mode** (`.mp4`) — packs bytes into luma-only macroblocks with byte-interleaved Reed-Solomon FEC, CRC32 per frame, deduplication, and silent AAC audio to survive YouTube's lossy H.264/VP9/AV1 re-encoding, chroma subsampling, metadata stripping, frame drops/duplicates, and even 360p downscaling. Supports direct decoding and inspection from YouTube URLs via `yt-dlp`.
@@ -20,7 +20,7 @@ Fast native Rust core engine, CLI (`videoencode`), and cross-platform Windows & 
 
 > **Note on DVMark / DINVMark:** DVMark (`arXiv:2104.12734`) and DINVMark (`arXiv:2509.17416`) are intentionally **not** included in the on-demand model registry because neither paper has official public code or pretrained weights upstream.
 
-All Rust and Python implementations are 100% wire- and file-format compatible (`VENC0001`, `VYTB`, `VSTE`, `VENCSEI1`, `VSTG`, `VSD1`, `VSJ1`, `VSC1`, `VST1`, `VSS1`, `VSW1`, `VSDW`, `VSI1`, `VSA1`, `VS256`).
+All modes use versioned wire formats (`VENC0001`, `VYTB`, `VSTE`, `VENCSEI1`, `VSTG`, `VSD1`, `VSJ1`, `VSC1`, `VST1`, `VSS1`, `VSW1`, `VSDW`, `VSI1`, `VSA1`, `VS256`).
 
 ---
 
@@ -61,7 +61,7 @@ sudo dnf install -y ffmpeg yt-dlp
 sudo pacman -S --needed ffmpeg yt-dlp
 ```
 
-*(For Python reference / cross-compatibility tests only: Python 3.10+ and `pip install cryptography`.)*
+*(For optional Tier 2 neural steganography modes `stego-videoseal` / `stego-pixelseal` only: Python 3.10+ with PyTorch; `stego-pixelseal` also requires the `videoseal` package.)*
 
 ---
 
@@ -151,7 +151,7 @@ gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
 
 ## CLI Usage
 
-Examples below use the native `videoencode` binary (you can substitute `python3 videoencode.py` for identical behavior):
+Examples below use the native `videoencode` binary:
 
 ```bash
 # Check raw capacity for a preset and duration
@@ -232,17 +232,6 @@ cargo test --workspace
 
 # Run the native Rust encode/decode benchmark smoke test
 cargo test --release -p videoencode-core --test bench_smoke -- --nocapture
-```
-
-### Run Python Reference & Python <-> Rust Cross-Compatibility Tests
-
-From the repository root (requires Python 3.10+ and `pip install cryptography`):
-
-```bash
-# Optionally point VIDEOENCODE_BIN to a specific Rust CLI binary
-export VIDEOENCODE_BIN="$PWD/rust/target/release/videoencode"
-
-python3 -B -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 ---

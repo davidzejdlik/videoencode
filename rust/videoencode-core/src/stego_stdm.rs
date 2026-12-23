@@ -6,7 +6,6 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Instant;
 
-use crc32fast::Hasher as Crc32;
 use sha2::{Digest, Sha256};
 
 use crate::error::{CoreError, Result};
@@ -15,14 +14,16 @@ use crate::progress::{
     check_cancel, emit_progress, round1, CancelToken, ChildGuard, ProgressCb, ProgressEvent,
 };
 use crate::raw_codec::{
-    probe_basic_video, read_exact_or_eof, BasicProbeInfo, DecodeResult, EncodeResult, HeaderInfo,
+    probe_basic_video, read_exact_or_eof, BasicProbeInfo, DecodeResult, EncodeResult,
     InspectResult, StreamInfo,
 };
-use crate::rs_codec::{decode_soft_erasure_rs, encode_interleaved_rs};
-use crate::stego_envelope::{
-    atomic_write_bytes, derive_channel_seed, pack_envelope, sanitize_output_filename,
-    unpack_envelope,
+use crate::stego_common::{
+    apply_balanced_walsh_16, block_coarse_stats_16, build_inspect_result, encode_rs_packet,
+    finish_decode_result, proj_walsh_16, qim_soft_score, quantize_dithered, scan_yuv420p_video,
+    splitmix_f64_1, splitmix_hash2, stream_info_stego, try_decode_rs_packet_soft, DecodedPacket,
+    PacketSpec, SplitMix64, STD_CODEWORD_BITS, STD_HDR_SIZE,
 };
+use crate::stego_envelope::{derive_channel_seed, pack_envelope};
 use crate::tools::{
     bt709_color_args, bt709_decode_color_args, build_hwaccel_decode_args,
     build_video_encode_args_with_policy, configure_hidden, require_tool, EncodeMediaPolicy,
@@ -31,67 +32,16 @@ use crate::tools::{
 pub const STDM_MAGIC: &[u8; 4] = b"VSS1";
 pub const STDM_VERSION: u8 = 1;
 pub const STDM_PROFILE_ID: u8 = 0x10;
-pub const STDM_HDR_SIZE: usize = 22;
+pub const STDM_HDR_SIZE: usize = STD_HDR_SIZE;
 pub const STDM_BLOCK_SIZE: usize = 16;
 pub const STDM_QIM_DELTA: u32 = 128;
 pub const STDM_RS_NSYM: usize = 96;
-const STDM_CODEWORD_BITS: usize = 255 * 8; // 2040
+const STDM_CODEWORD_BITS: usize = STD_CODEWORD_BITS; // 2040
 const STDM_MIN_PIXEL_Y: u8 = 32;
 const STDM_MIN_PIXEL_Y_DEC: u8 = 30;
 const STDM_MIN_MEAN_HARD: f64 = 24.0;
 const STDM_E_COARSE_HI: f64 = 4.0;
 const STDM_E_COARSE_MID: f64 = 3.4;
-const TV_MIN: i32 = 32;
-const TV_MAX: i32 = 235;
-
-struct SplitMix64 {
-    state: u64,
-}
-
-impl SplitMix64 {
-    fn from_seed(channel_seed: &[u8; 32], domain: &[u8], index: u32) -> Self {
-        let mut h = Sha256::new();
-        h.update(channel_seed);
-        h.update(domain);
-        h.update(index.to_le_bytes());
-        let d = h.finalize();
-        Self {
-            state: u64::from_le_bytes(d[0..8].try_into().unwrap()),
-        }
-    }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn shuffle<T>(&mut self, slice: &mut [T]) {
-        for i in (1..slice.len()).rev() {
-            let j = (self.next_u64() as usize) % (i + 1);
-            slice.swap(i, j);
-        }
-    }
-}
-
-#[inline]
-fn splitmix_hash2(seed_key: u64, a: u64, b: u64) -> u64 {
-    let mut z = seed_key
-        .wrapping_add(a.wrapping_mul(0x9E37_79B9_7F4A_7C15))
-        .wrapping_add(b.wrapping_mul(0xBF58_476D_1CE4_E5B9));
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-#[inline]
-fn splitmix_f64(seed_key: u64, a: u64) -> f64 {
-    let z = splitmix_hash2(seed_key, a, 0x517C_C1B7_2722_0A95);
-    ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
-}
 
 #[inline]
 pub fn stdm_frames_per_packet(width: u32, height: u32) -> usize {
@@ -172,141 +122,18 @@ fn build_plan(geom: &StdmGeometry, seed: &[u8; 32]) -> StdmPlan {
     }
 }
 
-// Keyed choice of 3 low-frequency 8x8-quadrant Walsh bases (0: diag, 1: LR, 2: TB)
-#[inline]
-fn walsh_16_sign(r: usize, c: usize, mode: u8) -> i32 {
-    match mode {
-        0 => {
-            if (r < 8) == (c < 8) {
-                1
-            } else {
-                -1
-            }
-        }
-        1 => {
-            if c < 8 {
-                1
-            } else {
-                -1
-            }
-        }
-        _ => {
-            if r < 8 {
-                1
-            } else {
-                -1
-            }
+impl StdmGeometry {
+    pub(crate) fn packet_spec(&self) -> PacketSpec {
+        PacketSpec {
+            magic: STDM_MAGIC,
+            version: STDM_VERSION,
+            profile_id: STDM_PROFILE_ID,
+            rs_nsym: STDM_RS_NSYM,
+            rs_data_bytes: self.rs_data_bytes,
+            payload_cap: self.payload_cap,
+            num_codewords: 1,
         }
     }
-}
-
-#[inline]
-fn block_coarse_stats_16(y_plane: &[u8], base: usize, width: usize) -> (u8, f64, f64) {
-    let mut min_y = 255u8;
-    let mut sum_y = 0u32;
-    let mut cells = [0u32; 16];
-    let mut ro = base;
-    for r in 0..16 {
-        let cr = (r / 4) * 4;
-        let row = &y_plane[ro..ro + 16];
-        for c in 0..16 {
-            let px = row[c];
-            if px < min_y {
-                min_y = px;
-            }
-            sum_y += u32::from(px);
-            cells[cr + c / 4] += u32::from(px);
-        }
-        ro += width;
-    }
-    let grid: [f64; 16] = std::array::from_fn(|i| f64::from(cells[i]) * (1.0 / 16.0));
-    let mut grad = 0.0f64;
-    for r in 0..4 {
-        for c in 0..4 {
-            let v = grid[r * 4 + c];
-            if c > 0 {
-                grad += (v - grid[r * 4 + c - 1]).abs();
-            }
-            if r > 0 {
-                grad += (v - grid[(r - 1) * 4 + c]).abs();
-            }
-        }
-    }
-    (min_y, f64::from(sum_y) * (1.0 / 256.0), grad * (1.0 / 12.0))
-}
-
-#[inline]
-fn proj_walsh_16(y_plane: &[u8], base: usize, width: usize, mode: u8) -> f64 {
-    let mut acc = 0i32;
-    let mut ro = base;
-    for r in 0..16 {
-        let row = &y_plane[ro..ro + 16];
-        for (c, &px) in row.iter().enumerate() {
-            acc += i32::from(px) * walsh_16_sign(r, c, mode);
-        }
-        ro += width;
-    }
-    f64::from(acc) * (1.0 / 16.0)
-}
-
-fn apply_balanced_walsh_16(
-    y_plane: &mut [u8],
-    base: usize,
-    width: usize,
-    mode: u8,
-    delta_proj: f64,
-) {
-    let pairs_signed = (delta_proj * 8.0).round() as i32;
-    if pairs_signed == 0 {
-        return;
-    }
-    let dir = if pairs_signed > 0 { 1i32 } else { -1i32 };
-    let total_pairs = pairs_signed.unsigned_abs() as usize;
-    let q = (total_pairs / 128) as i32;
-    let rem = total_pairs % 128;
-
-    for k in 0..128 {
-        let steps = q + if k < rem { 1 } else { 0 };
-        if steps == 0 {
-            continue;
-        }
-        let idx = (k * 73) % 128;
-        let r0 = idx / 16;
-        let c0 = idx % 16;
-        let (rp, cp, rn, cn) = match mode {
-            0 => {
-                if c0 < 8 {
-                    (r0, c0, r0, c0 + 8)
-                } else {
-                    (r0 + 8, c0, r0 + 8, c0 - 8)
-                }
-            }
-            1 => {
-                let rr = idx / 8;
-                let cc = idx % 8;
-                (rr, cc, rr, cc + 8)
-            }
-            _ => (r0, c0, r0 + 8, c0),
-        };
-        let p_off = base + rp * width + cp;
-        let n_off = base + rn * width + cn;
-        let dp = dir * steps;
-        y_plane[p_off] = (i32::from(y_plane[p_off]) + dp).clamp(TV_MIN, TV_MAX) as u8;
-        y_plane[n_off] = (i32::from(y_plane[n_off]) - dp).clamp(TV_MIN, TV_MAX) as u8;
-    }
-}
-
-#[inline]
-fn quantize_dithered(x: f64, dither: f64, delta: f64, bit: u8) -> f64 {
-    let shift = dither + if bit != 0 { delta * 0.5 } else { 0.0 };
-    ((x - shift) / delta).round() * delta + shift
-}
-
-#[inline]
-fn qim_soft_score(x: f64, dither: f64, delta: f64) -> f64 {
-    let q0 = quantize_dithered(x, dither, delta, 0);
-    let q1 = quantize_dithered(x, dither, delta, 1);
-    (((x - q0).abs() - (x - q1).abs()) / (delta * 0.5)).clamp(-1.0, 1.0)
 }
 
 #[inline]
@@ -353,7 +180,7 @@ pub(crate) fn embed_frame_stdm(
         let mode = (splitmix_hash2(key, fi as u64, blk_idx as u64) % 3) as u8;
         let bit_i = (perm_slot + f_off) % STDM_CODEWORD_BITS;
         let bit = (packet_bytes[bit_i >> 3] >> (7 - (bit_i & 7))) & 1;
-        let dither = splitmix_f64(key, bit_i as u64) * delta;
+        let dither = splitmix_f64_1(key, bit_i as u64) * delta;
         let x = proj_walsh_16(y_plane, base, w, mode);
         let x_tgt = quantize_dithered(x, dither, delta, bit);
         let d = x_tgt - x;
@@ -363,34 +190,13 @@ pub(crate) fn embed_frame_stdm(
     }
 }
 
-struct DecodedPacket {
-    pkt_idx: u32,
-    total_pkts: u32,
-    payload: Vec<u8>,
-    rs_corrected: usize,
-}
-
 fn encode_packet(
     payload: &[u8],
     pkt_idx: u32,
     total_pkts: u32,
     geom: &StdmGeometry,
 ) -> Result<Vec<u8>> {
-    let mut hasher = Crc32::new();
-    hasher.update(payload);
-    let crc = hasher.finalize();
-    let mut rs_data = vec![0u8; geom.rs_data_bytes];
-    rs_data[0..4].copy_from_slice(STDM_MAGIC);
-    rs_data[4] = STDM_VERSION;
-    rs_data[5] = STDM_PROFILE_ID;
-    rs_data[6] = STDM_RS_NSYM as u8;
-    rs_data[7] = 0;
-    rs_data[8..12].copy_from_slice(&pkt_idx.to_le_bytes());
-    rs_data[12..16].copy_from_slice(&total_pkts.to_le_bytes());
-    rs_data[16..18].copy_from_slice(&(payload.len() as u16).to_le_bytes());
-    rs_data[18..22].copy_from_slice(&crc.to_le_bytes());
-    rs_data[22..22 + payload.len()].copy_from_slice(payload);
-    encode_interleaved_rs(&rs_data, 1, STDM_RS_NSYM)
+    encode_rs_packet(payload, pkt_idx, total_pkts, &geom.packet_spec())
 }
 
 fn try_decode_packet_soft(
@@ -398,36 +204,7 @@ fn try_decode_packet_soft(
     bit_weights: &[f64; STDM_CODEWORD_BITS],
     geom: &StdmGeometry,
 ) -> Option<DecodedPacket> {
-    decode_soft_erasure_rs(bit_scores, bit_weights, STDM_RS_NSYM, |rs_data, fixed| {
-        if rs_data.len() < STDM_HDR_SIZE || &rs_data[0..4] != STDM_MAGIC {
-            return None;
-        }
-        if rs_data[4] != STDM_VERSION
-            || rs_data[5] != STDM_PROFILE_ID
-            || rs_data[6] as usize != STDM_RS_NSYM
-        {
-            return None;
-        }
-        let pkt_idx = u32::from_le_bytes(rs_data[8..12].try_into().ok()?);
-        let total_pkts = u32::from_le_bytes(rs_data[12..16].try_into().ok()?);
-        let plen = u16::from_le_bytes(rs_data[16..18].try_into().ok()?) as usize;
-        let stored_crc = u32::from_le_bytes(rs_data[18..22].try_into().ok()?);
-        if total_pkts == 0 || pkt_idx >= total_pkts || plen > geom.payload_cap {
-            return None;
-        }
-        let payload = &rs_data[22..22 + plen];
-        let mut h = Crc32::new();
-        h.update(payload);
-        if h.finalize() != stored_crc {
-            return None;
-        }
-        Some(DecodedPacket {
-            pkt_idx,
-            total_pkts,
-            payload: payload.to_vec(),
-            rs_corrected: fixed,
-        })
-    })
+    try_decode_rs_packet_soft(bit_scores, bit_weights, &geom.packet_spec())
 }
 
 pub(crate) struct StdmStreamAccumulator {
@@ -486,7 +263,7 @@ impl StdmStreamAccumulator {
             }
             let mode = (splitmix_hash2(key, fi as u64, blk_idx as u64) % 3) as u8;
             let bit_i = (perm_slot + f_off) % STDM_CODEWORD_BITS;
-            let dither = splitmix_f64(key, bit_i as u64) * self.delta;
+            let dither = splitmix_f64_1(key, bit_i as u64) * self.delta;
             self.proj_sums[bit_i] +=
                 qim_soft_score(proj_walsh_16(y_plane, base, w, mode), dither, self.delta);
             self.proj_counts[bit_i] += 1.0;
@@ -773,7 +550,6 @@ fn collect_stdm_blob(
     stream_info: Option<BasicProbeInfo>,
     cancel: Option<&CancelToken>,
 ) -> Result<(Vec<u8>, StdmGeometry, BasicProbeInfo, usize, usize, usize)> {
-    let ffmpeg = require_tool("ffmpeg")?;
     let info = match stream_info {
         Some(i) => i,
         None => probe_basic_video(video_path)?,
@@ -782,40 +558,10 @@ fn collect_stdm_blob(
     let mut acc = StdmStreamAccumulator::new(info.width, info.height, &seed)
         .ok_or_else(|| CoreError::Format("Resolution unsupported for stego-stdm".to_string()))?;
     let y_size = (info.width as usize) * (info.height as usize);
-    let frame_size = y_size + ((info.width as usize) / 2) * ((info.height as usize) / 2) * 2;
-    let mut cmd = Command::new(&ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error"])
-        .args(build_hwaccel_decode_args(&ffmpeg))
-        .arg("-i")
-        .arg(video_path)
-        .args(["-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "yuv420p"])
-        .args(bt709_decode_color_args())
-        .arg("pipe:1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_hidden(&mut cmd);
-    let mut guard = ChildGuard::new(cmd.spawn()?, cancel);
-    let mut stdout = guard.child.stdout.take().unwrap();
-    let mut stderr = guard.child.stderr.take().unwrap();
-    let err_t = thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = stderr.read_to_end(&mut b);
-        b
-    });
-    let mut buf = vec![0u8; frame_size];
-    loop {
-        check_cancel(cancel)?;
-        if read_exact_or_eof(&mut stdout, &mut buf)? < frame_size {
-            break;
-        }
-        acc.push_y(&buf[..y_size]);
-        if acc.is_complete() {
-            break;
-        }
-    }
-    drop(stdout);
-    guard.terminate_and_wait();
-    let _ = err_t.join();
+    scan_yuv420p_video(video_path, &info, cancel, None, None, |frame| {
+        acc.push_y(&frame[..y_size]);
+        acc.is_complete()
+    })?;
     let (blob, geom, fx, dp, cp) = acc.finalize_blob().ok_or_else(|| {
         CoreError::Format("No valid stego-stdm payload found in video".to_string())
     })?;
@@ -831,25 +577,13 @@ pub fn inspect_stdm_video(
 ) -> Result<InspectResult> {
     let (blob, geom, info, _, _, _) =
         collect_stdm_blob(video_path, password, keyfile, stream_info, cancel)?;
-    let env = unpack_envelope(&blob, password, keyfile)?;
-    Ok(InspectResult {
-        stream: stream_info_stdm(&info, &geom),
-        header: HeaderInfo {
-            version: 1,
-            flags: u16::from(env.flags),
-            file_size: env.orig_size,
-            v_frame_bytes: (geom.payload_cap / geom.frames_per_packet) as u64,
-            a_frame_bytes: 0,
-            sha256_hex: env.sha256_hex(),
-            filename: env.filename,
-            header_len: 0,
-        },
-        stego_mode: Some("stego-stdm".to_string()),
-        encrypted: Some(env.is_encrypted),
-        compression: Some(env.compression),
-        stored_size: Some(env.stored_size),
-        is_text: Some(env.is_text),
-    })
+    build_inspect_result(
+        "stego-stdm",
+        stream_info_stdm(&info, &geom),
+        &blob,
+        password,
+        keyfile,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -866,73 +600,28 @@ pub fn decode_stdm_video(
     let t0 = Instant::now();
     let (blob, geom, info, fx, dp, cp) =
         collect_stdm_blob(video_path, password, keyfile, stream_info, cancel)?;
-    let env = unpack_envelope(&blob, password, keyfile)?;
-    let safe_name = sanitize_output_filename(
-        &env.filename,
-        if env.is_text {
-            "message.txt"
-        } else {
-            "extracted.bin"
-        },
-    );
-    let dest = match output_path {
-        Some(p) if p.is_dir() => p.join(&safe_name),
-        Some(p) => p.to_path_buf(),
-        None => std::env::current_dir()?.join(&safe_name),
-    };
-    atomic_write_bytes(&dest, &env.payload, force)?;
-    emit_progress(
+    let frames_read = blob.len().div_ceil(geom.payload_cap) * geom.frames_per_packet;
+    finish_decode_result(
+        "stego-stdm",
+        video_path,
+        output_path,
+        force,
+        password,
+        keyfile,
+        stream_info_stdm(&info, &geom),
+        &blob,
+        frames_read,
+        fx,
+        dp,
+        cp,
+        t0.elapsed().as_secs_f64(),
         progress_cb,
-        ProgressEvent::simple("finalizing", 100.0, "STDM decode complete."),
-    );
-    Ok(DecodeResult {
-        video_path: video_path.to_string_lossy().into_owned(),
-        output_path: dest.to_string_lossy().into_owned(),
-        file_size: env.orig_size,
-        sha256_hex: env.sha256_hex(),
-        frames_read: blob.len().div_ceil(geom.payload_cap) * geom.frames_per_packet,
-        elapsed_sec: t0.elapsed().as_secs_f64(),
-        filename: safe_name,
-        stream: stream_info_stdm(&info, &geom),
-        rs_corrected_bytes: Some(fx),
-        duplicate_frames_skipped: Some(dp),
-        corrupt_frames_skipped: Some(cp),
-        stego_mode: Some("stego-stdm".to_string()),
-        encrypted: Some(env.is_encrypted),
-        compression: Some(env.compression),
-        stored_size: Some(env.stored_size),
-        is_text: Some(env.is_text),
-        text_preview: if env.is_text {
-            Some(String::from_utf8_lossy(&env.payload[..env.payload.len().min(512)]).into_owned())
-        } else {
-            None
-        },
-    })
+        "STDM decode complete.",
+    )
 }
 
 pub(crate) fn stream_info_stdm(info: &BasicProbeInfo, geom: &StdmGeometry) -> StreamInfo {
-    let v_fb = (geom.payload_cap / geom.frames_per_packet) as u64;
-    StreamInfo {
-        video_path: info.video_path.clone(),
-        container: Some(info.container.clone()),
-        file_size_bytes: info.file_size_bytes,
-        duration_sec: info.duration_sec,
-        width: info.width,
-        height: info.height,
-        fps: info.fps.max(1),
-        pix_fmt: info.pix_fmt.clone(),
-        vcodec: Some(info.vcodec.clone()),
-        sample_rate: info.sample_rate,
-        channels: info.channels,
-        pcm_fmt: "s16le".to_string(),
-        acodec: if info.acodec.is_empty() {
-            None
-        } else {
-            Some(info.acodec.clone())
-        },
-        v_frame_bytes: v_fb,
-        a_frame_bytes: 0,
-    }
+    stream_info_stego(info, (geom.payload_cap / geom.frames_per_packet) as u64)
 }
 
 #[cfg(test)]

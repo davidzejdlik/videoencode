@@ -1,18 +1,15 @@
 import Foundation
 
 enum CLIError: LocalizedError {
-    case scriptNotFound(String)
-    case pythonNotFound
+    case cliNotFound(String)
     case cancelled
     case processFailed(code: Int32, message: String)
     case invalidJSON(String)
 
     var errorDescription: String? {
         switch self {
-        case .scriptNotFound(let hint):
-            return "Could not locate videoencode.py (\(hint))."
-        case .pythonNotFound:
-            return "Could not locate python3 interpreter."
+        case .cliNotFound(let hint):
+            return "Could not locate native videoencode CLI binary (\(hint))."
         case .cancelled:
             return "Operation cancelled."
         case .processFailed(let code, let message):
@@ -26,13 +23,6 @@ enum CLIError: LocalizedError {
 
 final class CLIRunner {
     static let shared = CLIRunner()
-
-    private static let pythonCandidates = [
-        "/Library/Frameworks/Python.framework/Versions/Current/bin/python3",
-        "/opt/homebrew/bin/python3",
-        "/usr/local/bin/python3",
-        "/usr/bin/python3"
-    ]
 
     private let decoder = JSONDecoder()
     private let stateLock = NSLock()
@@ -63,22 +53,18 @@ final class CLIRunner {
         }
     }
 
-    func locateBundledNativeCLI() -> URL? {
+    func locateNativeCLI() throws -> URL {
         let fm = FileManager.default
-        let candidate = Bundle.main.bundleURL
+
+        let bundled = Bundle.main.bundleURL
             .appendingPathComponent("Contents/MacOS/videoencode")
-        if fm.isExecutableFile(atPath: candidate.path) {
-            return candidate
+        if fm.isExecutableFile(atPath: bundled.path) {
+            return bundled
         }
-        return nil
-    }
 
-    func locateScript() throws -> URL {
-        let fm = FileManager.default
-
-        if let envRoot = ProcessInfo.processInfo.environment["VIDEOENCODE_ROOT"], !envRoot.isEmpty {
-            let candidate = URL(fileURLWithPath: envRoot).appendingPathComponent("videoencode.py")
-            if fm.isExecutableFile(atPath: candidate.path) || fm.fileExists(atPath: candidate.path) {
+        if let envBin = ProcessInfo.processInfo.environment["VIDEOENCODE_BIN"], !envBin.isEmpty {
+            let candidate = URL(fileURLWithPath: envBin)
+            if fm.isExecutableFile(atPath: candidate.path) {
                 return candidate
             }
         }
@@ -87,13 +73,14 @@ final class CLIRunner {
             Bundle.main.bundleURL,
             URL(fileURLWithPath: fm.currentDirectoryPath)
         ]
-
         for start in startURLs {
             var dir = start
             for _ in 0..<8 {
-                let candidate = dir.appendingPathComponent("videoencode.py")
-                if fm.fileExists(atPath: candidate.path) {
-                    return candidate
+                for rel in ["rust/target/release/videoencode", "rust/target/debug/videoencode"] {
+                    let candidate = dir.appendingPathComponent(rel)
+                    if fm.isExecutableFile(atPath: candidate.path) {
+                        return candidate
+                    }
                 }
                 let parent = dir.deletingLastPathComponent()
                 if parent.path == dir.path {
@@ -103,15 +90,7 @@ final class CLIRunner {
             }
         }
 
-        throw CLIError.scriptNotFound("checked VIDEOENCODE_ROOT, bundle parents, and current working directory")
-    }
-
-    func locatePython() throws -> String {
-        let fm = FileManager.default
-        for path in Self.pythonCandidates where fm.isExecutableFile(atPath: path) {
-            return path
-        }
-        throw CLIError.pythonNotFound
+        throw CLIError.cliNotFound("checked app bundle, VIDEOENCODE_BIN, and rust/target/{release,debug}/videoencode")
     }
 
     private func buildEnvironment() -> [String: String] {
@@ -133,18 +112,8 @@ final class CLIRunner {
         onProgress: ((CLIProgressEvent) -> Void)? = nil,
         onLogLine: ((String) -> Void)? = nil
     ) async throws -> Data {
-        let nativeCLI = locateBundledNativeCLI()
-        let executableURL: URL
-        let processArgs: [String]
-        if let nativeCLI {
-            executableURL = nativeCLI
-            processArgs = arguments
-        } else {
-            let scriptURL = try locateScript()
-            let pythonPath = try locatePython()
-            executableURL = URL(fileURLWithPath: pythonPath)
-            processArgs = [scriptURL.path] + arguments
-        }
+        let executableURL = try locateNativeCLI()
+        let processArgs = arguments
         let env = buildEnvironment()
 
         return try await withCheckedThrowingContinuation { continuation in

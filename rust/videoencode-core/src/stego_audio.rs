@@ -8,7 +8,6 @@ use std::thread;
 use std::time::Instant;
 
 use crc32fast::Hasher as Crc32;
-use sha2::{Digest, Sha256};
 
 use crate::error::{CoreError, Result};
 use crate::presets::{preset_config, EncodeConfig};
@@ -16,20 +15,19 @@ use crate::progress::{
     check_cancel, emit_progress, CancelToken, ChildGuard, ProgressCb, ProgressEvent,
 };
 use crate::raw_codec::{
-    probe_basic_video, BasicProbeInfo, DecodeResult, EncodeResult, HeaderInfo, InspectResult,
-    StreamInfo,
+    probe_basic_video, BasicProbeInfo, DecodeResult, EncodeResult, InspectResult, StreamInfo,
 };
 use crate::rs_codec::{rs_decode_block, rs_encode_block};
-use crate::stego_envelope::{
-    atomic_write_bytes, derive_channel_seed, pack_envelope, sanitize_output_filename,
-    unpack_envelope,
+use crate::stego_common::{
+    build_inspect_result, finish_decode_result, DecodedPacket, SplitMix64, STD_HDR_SIZE,
 };
+use crate::stego_envelope::{derive_channel_seed, pack_envelope};
 use crate::tools::{configure_hidden, require_tool};
 
 pub const AUDIO_MAGIC: &[u8; 4] = b"VSA1";
 pub const AUDIO_VERSION: u8 = 1;
 pub const AUDIO_PROFILE_ID: u8 = 1;
-pub const AUDIO_HDR_SIZE: usize = 22;
+pub const AUDIO_HDR_SIZE: usize = STD_HDR_SIZE;
 pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 pub const AUDIO_FFT_N: usize = 256;
 pub const AUDIO_BIN_START: usize = 8; // 1.5 kHz
@@ -46,32 +44,6 @@ pub const AUDIO_FRAMES_PER_PKT: usize = AUDIO_PKT_TOTAL_BITS.div_ceil(AUDIO_BITS
 const AUDIO_ALPHA: f64 = 0.35;
 const AUDIO_MIN_BASE: f64 = 0.0008;
 const AUDIO_FADE_LEN: usize = 16;
-
-struct SplitMix64 {
-    state: u64,
-}
-
-impl SplitMix64 {
-    fn from_seed(channel_seed: &[u8; 32], domain: &[u8], index: u32) -> Self {
-        let mut h = Sha256::new();
-        h.update(channel_seed);
-        h.update(domain);
-        h.update(index.to_le_bytes());
-        let d = h.finalize();
-        Self {
-            state: u64::from_le_bytes(d[0..8].try_into().unwrap()),
-        }
-    }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-}
 
 struct AudioPlan {
     signs: [f64; AUDIO_NUM_PAIRS],
@@ -274,14 +246,6 @@ fn encode_audio_packet(payload: &[u8], pkt_idx: u32, total_pkts: u32) -> Result<
     data[AUDIO_HDR_SIZE..AUDIO_HDR_SIZE + payload.len()].copy_from_slice(payload);
 
     rs_encode_block(&data, AUDIO_RS_NSYM)
-}
-
-#[derive(Debug, Clone)]
-struct DecodedPacket {
-    pkt_idx: u32,
-    total_pkts: u32,
-    payload: Vec<u8>,
-    rs_corrected: usize,
 }
 
 fn try_decode_audio_cw(cw: &[u8]) -> Option<DecodedPacket> {
@@ -772,26 +736,13 @@ pub fn inspect_audio_video(
 ) -> Result<InspectResult> {
     let (blob, info, _, _, _) =
         collect_audio_blob(video_path, password, keyfile, stream_info, cancel)?;
-    let env = unpack_envelope(&blob, password, keyfile)?;
-    let si = stream_info_audio(&info);
-    Ok(InspectResult {
-        header: HeaderInfo {
-            version: 1,
-            flags: u16::from(env.flags),
-            file_size: env.orig_size,
-            v_frame_bytes: 0,
-            a_frame_bytes: si.a_frame_bytes,
-            sha256_hex: env.sha256_hex(),
-            filename: env.filename,
-            header_len: 0,
-        },
-        stream: si,
-        stego_mode: Some("stego-audio".to_string()),
-        encrypted: Some(env.is_encrypted),
-        compression: Some(env.compression),
-        stored_size: Some(env.stored_size),
-        is_text: Some(env.is_text),
-    })
+    build_inspect_result(
+        "stego-audio",
+        stream_info_audio(&info),
+        &blob,
+        password,
+        keyfile,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -812,42 +763,22 @@ pub fn decode_audio_video(
     );
     let (blob, info, rs_fixed, dupes, corrupt) =
         collect_audio_blob(video_path, password, keyfile, stream_info, cancel)?;
-    let env = unpack_envelope(&blob, password, keyfile)?;
-    let default_name = if env.is_text {
-        "message.txt"
-    } else {
-        "extracted.bin"
-    };
-    let safe_name = sanitize_output_filename(&env.filename, default_name);
-    let dest = match output_path {
-        None => std::env::current_dir()?.join(&safe_name),
-        Some(c) if c.is_dir() => c.join(&safe_name),
-        Some(c) => c.to_path_buf(),
-    };
-    atomic_write_bytes(&dest, &env.payload, force)?;
-    let text_preview = if env.is_text {
-        let end = env.payload.len().min(512);
-        Some(String::from_utf8_lossy(&env.payload[..end]).into_owned())
-    } else {
-        None
-    };
-    Ok(DecodeResult {
-        video_path: video_path.to_string_lossy().into_owned(),
-        output_path: dest.to_string_lossy().into_owned(),
-        file_size: env.orig_size,
-        sha256_hex: env.sha256_hex(),
-        frames_read: blob.len().div_ceil(AUDIO_PAYLOAD_CAP) * AUDIO_FRAMES_PER_PKT,
-        elapsed_sec: t0.elapsed().as_secs_f64(),
-        filename: safe_name,
-        stream: stream_info_audio(&info),
-        rs_corrected_bytes: Some(rs_fixed),
-        duplicate_frames_skipped: Some(dupes),
-        corrupt_frames_skipped: Some(corrupt),
-        stego_mode: Some("stego-audio".to_string()),
-        encrypted: Some(env.is_encrypted),
-        compression: Some(env.compression),
-        stored_size: Some(env.stored_size),
-        is_text: Some(env.is_text),
-        text_preview,
-    })
+    let frames_read = blob.len().div_ceil(AUDIO_PAYLOAD_CAP) * AUDIO_FRAMES_PER_PKT;
+    finish_decode_result(
+        "stego-audio",
+        video_path,
+        output_path,
+        force,
+        password,
+        keyfile,
+        stream_info_audio(&info),
+        &blob,
+        frames_read,
+        rs_fixed,
+        dupes,
+        corrupt,
+        t0.elapsed().as_secs_f64(),
+        progress_cb,
+        "Audio decode complete.",
+    )
 }

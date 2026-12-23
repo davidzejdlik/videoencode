@@ -6,7 +6,6 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Instant;
 
-use crc32fast::Hasher as Crc32;
 use sha2::{Digest, Sha256};
 
 use crate::error::{CoreError, Result};
@@ -15,14 +14,17 @@ use crate::progress::{
     check_cancel, emit_progress, round1, CancelToken, ChildGuard, ProgressCb, ProgressEvent,
 };
 use crate::raw_codec::{
-    probe_basic_video, read_exact_or_eof, BasicProbeInfo, DecodeResult, EncodeResult, HeaderInfo,
+    probe_basic_video, read_exact_or_eof, BasicProbeInfo, DecodeResult, EncodeResult,
     InspectResult, StreamInfo,
 };
-use crate::rs_codec::{decode_soft_erasure_rs, encode_interleaved_rs};
-use crate::stego_envelope::{
-    atomic_write_bytes, derive_channel_seed, pack_envelope, sanitize_output_filename,
-    unpack_envelope,
+use crate::stego_common::{
+    apply_balanced_walsh_16 as apply_balanced_walsh_16_mode, block_coarse_stats_16,
+    build_inspect_result, encode_rs_packet, finish_decode_result, proj_walsh_16, qim_soft_score,
+    quantize_dithered, scan_yuv420p_video, splitmix_f64, stream_info_stego,
+    try_decode_rs_packet_soft, DecodedPacket, PacketSpec, SplitMix64, STD_CODEWORD_BITS,
+    STD_HDR_SIZE,
 };
+use crate::stego_envelope::{derive_channel_seed, pack_envelope};
 use crate::tools::{
     bt709_color_args, bt709_decode_color_args, build_hwaccel_decode_args,
     build_video_encode_args_with_policy, configure_hidden, require_tool, EncodeMediaPolicy,
@@ -31,7 +33,7 @@ use crate::tools::{
 pub const JND_MAGIC: &[u8; 4] = b"VSJ1";
 pub const JND_VERSION: u8 = 2;
 pub const JND_PROFILE_ID: u8 = 1;
-pub const JND_HDR_SIZE: usize = 22;
+pub const JND_HDR_SIZE: usize = STD_HDR_SIZE;
 pub const JND_BLOCK_SIZE: usize = 16;
 pub const JND_QIM_DELTA: u32 = 160; // 1-bit binary QIM on 16x16 quadrant-Walsh (Δ/4 = 2.5 luma)
 pub const JND_RS_NSYM: usize = 96;
@@ -40,52 +42,7 @@ pub const JND_E_COARSE_MID: f64 = 3.4;
 pub const JND_MIN_MEAN_HARD: f64 = 24.0;
 pub const JND_MIN_PIXEL_Y: u8 = 32;
 pub const JND_MIN_PIXEL_Y_DEC: u8 = 30;
-const JND_CODEWORD_BITS: usize = 255 * 8; // 2040
-const TV_MIN: i32 = 32;
-const TV_MAX: i32 = 235;
-
-struct SplitMix64 {
-    state: u64,
-}
-
-impl SplitMix64 {
-    fn from_seed(channel_seed: &[u8; 32], domain: &[u8], index: u32) -> Self {
-        let mut h = Sha256::new();
-        h.update(channel_seed);
-        h.update(domain);
-        h.update(index.to_le_bytes());
-        let digest = h.finalize();
-        let state = u64::from_le_bytes(digest[0..8].try_into().unwrap());
-        Self { state }
-    }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn shuffle<T>(&mut self, slice: &mut [T]) {
-        for i in (1..slice.len()).rev() {
-            let j = (self.next_u64() as usize) % (i + 1);
-            slice.swap(i, j);
-        }
-    }
-}
-
-#[inline]
-fn splitmix_f64(seed_key: u64, a: u64, b: u64) -> f64 {
-    let mut z = seed_key
-        .wrapping_add(a.wrapping_mul(0x9E37_79B9_7F4A_7C15))
-        .wrapping_add(b.wrapping_mul(0xBF58_476D_1CE4_E5B9));
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
-    ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
-}
+const JND_CODEWORD_BITS: usize = STD_CODEWORD_BITS; // 2040
 
 #[inline]
 pub fn jnd_frames_per_packet(width: u32, height: u32) -> usize {
@@ -174,120 +131,33 @@ fn build_plan(geom: &JndGeometry, seed: &[u8; 32]) -> JndPlan {
 
 const DSSS_BITS: usize = JND_CODEWORD_BITS;
 
-// Low-frequency 16x16 quadrant-Walsh: +1/16 on TL/BR 8x8, -1/16 on TR/BL 8x8 (zero DC, norm 1)
-#[inline]
-fn quad_walsh_16x16_sign(r: usize, c: usize) -> i32 {
-    if (r < 8) == (c < 8) {
-        1
-    } else {
-        -1
+impl JndGeometry {
+    pub(crate) fn packet_spec(&self) -> PacketSpec {
+        PacketSpec {
+            magic: JND_MAGIC,
+            version: JND_VERSION,
+            profile_id: JND_PROFILE_ID,
+            rs_nsym: JND_RS_NSYM,
+            rs_data_bytes: self.rs_data_bytes,
+            payload_cap: self.payload_cap,
+            num_codewords: self.num_codewords,
+        }
     }
 }
 
 #[inline]
 fn block_coarse_stats_16x16(y_plane: &[u8], base: usize, width: usize) -> (u8, f64, f64) {
-    let mut min_y = 255u8;
-    let mut sum_y = 0u32;
-    let mut cells = [0u32; 16];
-    let mut ro = base;
-    for r in 0..16 {
-        let row = &y_plane[ro..ro + 16];
-        let cr = (r / 4) * 4;
-        for c in 0..16 {
-            let px = row[c];
-            if px < min_y {
-                min_y = px;
-            }
-            sum_y += u32::from(px);
-            cells[cr + c / 4] += u32::from(px);
-        }
-        ro += width;
-    }
-    let mut grid = [0.0f64; 16];
-    for i in 0..16 {
-        grid[i] = f64::from(cells[i]) * (1.0 / 16.0);
-    }
-    let mut grad = 0.0f64;
-    for r in 0..4 {
-        for c in 0..4 {
-            let v = grid[r * 4 + c];
-            if c > 0 {
-                grad += (v - grid[r * 4 + c - 1]).abs();
-            }
-            if r > 0 {
-                grad += (v - grid[(r - 1) * 4 + c]).abs();
-            }
-        }
-    }
-    let mean = f64::from(sum_y) * (1.0 / 256.0);
-    // Average |gx|+|gy| across 12 interior pair equivalents (24 edges / 2)
-    let e_coarse = grad * (1.0 / 12.0);
-    (min_y, mean, e_coarse)
+    block_coarse_stats_16(y_plane, base, width)
 }
 
 #[inline]
 fn proj_quad_walsh_16(y_plane: &[u8], base: usize, width: usize) -> f64 {
-    let mut acc = 0i32;
-    let mut ro = base;
-    for r in 0..16 {
-        let row = &y_plane[ro..ro + 16];
-        for (c, &px) in row.iter().enumerate() {
-            acc += i32::from(px) * quad_walsh_16x16_sign(r, c);
-        }
-        ro += width;
-    }
-    f64::from(acc) * (1.0 / 16.0)
+    proj_walsh_16(y_plane, base, width, 0)
 }
 
-// Zero-DC balanced pixel-level error diffusion across the 128 (+1/16, -1/16) pairs
-// Each pair step shifts <y, u> by +2/16 = +0.125 with zero mean change and zero deadzone.
+#[inline]
 fn apply_balanced_walsh_16(y_plane: &mut [u8], base: usize, width: usize, delta_proj: f64) {
-    let pairs_signed = (delta_proj * 8.0).round() as i32;
-    if pairs_signed == 0 {
-        return;
-    }
-    let dir = if pairs_signed > 0 { 1i32 } else { -1i32 };
-    let total_pairs = pairs_signed.unsigned_abs() as usize;
-    let q = (total_pairs / 128) as i32;
-    let rem = total_pairs % 128;
-
-    // Interleaved deterministic pair ordering for uniform visual energy
-    for k in 0..128 {
-        let steps = q + if k < rem { 1 } else { 0 };
-        if steps == 0 {
-            continue;
-        }
-        let idx = (k * 73) % 128;
-        let r0 = idx / 16; // 0..8
-        let c0 = idx % 16; // 0..16
-        let (rp, cp, rn, cn) = if c0 < 8 {
-            // (r0, c0) is TL (+1), pair with (r0, c0+8) TR (-1)
-            (r0, c0, r0, c0 + 8)
-        } else {
-            // (r0+8, c0) is BR (+1), pair with (r0+8, c0-8) BL (-1)
-            (r0 + 8, c0, r0 + 8, c0 - 8)
-        };
-        let p_off = base + rp * width + cp;
-        let n_off = base + rn * width + cn;
-        let dp = dir * steps;
-        y_plane[p_off] = (i32::from(y_plane[p_off]) + dp).clamp(TV_MIN, TV_MAX) as u8;
-        y_plane[n_off] = (i32::from(y_plane[n_off]) - dp).clamp(TV_MIN, TV_MAX) as u8;
-    }
-}
-
-#[inline]
-fn quantize_dithered(x: f64, dither: f64, delta: f64, bit: u8) -> f64 {
-    let shift = dither + if bit != 0 { delta * 0.5 } else { 0.0 };
-    ((x - shift) / delta).round() * delta + shift
-}
-
-#[inline]
-fn qim_soft_score(x: f64, dither: f64, delta: f64) -> f64 {
-    let q0 = quantize_dithered(x, dither, delta, 0);
-    let q1 = quantize_dithered(x, dither, delta, 1);
-    let d0 = (x - q0).abs();
-    let d1 = (x - q1).abs();
-    ((d0 - d1) / (delta * 0.5)).clamp(-1.0, 1.0)
+    apply_balanced_walsh_16_mode(y_plane, base, width, 0, delta_proj);
 }
 
 #[inline]
@@ -370,43 +240,13 @@ fn score_frame_v2(
     }
 }
 
-struct DecodedPacket {
-    pkt_idx: u32,
-    total_pkts: u32,
-    payload: Vec<u8>,
-    rs_corrected: usize,
-}
-
 fn encode_packet(
     payload: &[u8],
     pkt_idx: u32,
     total_pkts: u32,
     geom: &JndGeometry,
 ) -> Result<Vec<u8>> {
-    if payload.len() > geom.payload_cap {
-        return Err(CoreError::InvalidInput(format!(
-            "JND packet payload too large: {} > {}",
-            payload.len(),
-            geom.payload_cap
-        )));
-    }
-    let mut hasher = Crc32::new();
-    hasher.update(payload);
-    let crc = hasher.finalize();
-
-    let mut rs_data = vec![0u8; geom.rs_data_bytes];
-    rs_data[0..4].copy_from_slice(JND_MAGIC);
-    rs_data[4] = JND_VERSION;
-    rs_data[5] = JND_PROFILE_ID;
-    rs_data[6] = JND_RS_NSYM as u8;
-    rs_data[7] = 0;
-    rs_data[8..12].copy_from_slice(&pkt_idx.to_le_bytes());
-    rs_data[12..16].copy_from_slice(&total_pkts.to_le_bytes());
-    rs_data[16..18].copy_from_slice(&(payload.len() as u16).to_le_bytes());
-    rs_data[18..22].copy_from_slice(&crc.to_le_bytes());
-    rs_data[22..22 + payload.len()].copy_from_slice(payload);
-
-    encode_interleaved_rs(&rs_data, geom.num_codewords, JND_RS_NSYM)
+    encode_rs_packet(payload, pkt_idx, total_pkts, &geom.packet_spec())
 }
 
 fn try_decode_packet_v2_soft(
@@ -414,41 +254,7 @@ fn try_decode_packet_v2_soft(
     bit_weights: &[f64; JND_CODEWORD_BITS],
     geom: &JndGeometry,
 ) -> Option<DecodedPacket> {
-    decode_soft_erasure_rs(
-        bit_scores,
-        bit_weights,
-        JND_RS_NSYM,
-        |rs_data, rs_corrected| {
-            if rs_data.len() < JND_HDR_SIZE || &rs_data[0..4] != JND_MAGIC {
-                return None;
-            }
-            if rs_data[4] != JND_VERSION
-                || rs_data[5] != JND_PROFILE_ID
-                || rs_data[6] as usize != JND_RS_NSYM
-            {
-                return None;
-            }
-            let pkt_idx = u32::from_le_bytes(rs_data[8..12].try_into().ok()?);
-            let total_pkts = u32::from_le_bytes(rs_data[12..16].try_into().ok()?);
-            let plen = u16::from_le_bytes(rs_data[16..18].try_into().ok()?) as usize;
-            let stored_crc = u32::from_le_bytes(rs_data[18..22].try_into().ok()?);
-            if total_pkts == 0 || pkt_idx >= total_pkts || plen > geom.payload_cap {
-                return None;
-            }
-            let payload = &rs_data[22..22 + plen];
-            let mut hasher = Crc32::new();
-            hasher.update(payload);
-            if hasher.finalize() != stored_crc {
-                return None;
-            }
-            Some(DecodedPacket {
-                pkt_idx,
-                total_pkts,
-                payload: payload.to_vec(),
-                rs_corrected,
-            })
-        },
-    )
+    try_decode_rs_packet_soft(bit_scores, bit_weights, &geom.packet_spec())
 }
 
 pub(crate) struct JndStreamAccumulator {
@@ -851,7 +657,6 @@ fn collect_jnd_blob(
     cancel: Option<&CancelToken>,
     progress_cb: Option<&ProgressCb>,
 ) -> Result<(Vec<u8>, JndGeometry, BasicProbeInfo, usize, usize, usize)> {
-    let ffmpeg = require_tool("ffmpeg")?;
     let info = match stream_info {
         Some(i) => i,
         None => probe_basic_video(video_path)?,
@@ -863,58 +668,18 @@ fn collect_jnd_blob(
             info.width, info.height
         ))
     })?;
-
     let y_size = (info.width as usize) * (info.height as usize);
-    let uv_size = ((info.width as usize) / 2) * ((info.height as usize) / 2) * 2;
-    let frame_size = y_size + uv_size;
-
-    let mut cmd = Command::new(&ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error"])
-        .args(build_hwaccel_decode_args(&ffmpeg))
-        .arg("-i")
-        .arg(video_path)
-        .args(["-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "yuv420p"])
-        .args(bt709_decode_color_args())
-        .arg("pipe:1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_hidden(&mut cmd);
-
-    let child = cmd.spawn()?;
-    let mut guard = ChildGuard::new(child, cancel);
-    let mut stdout = guard.child.stdout.take().expect("jnd dec stdout");
-    let mut stderr = guard.child.stderr.take().expect("jnd dec stderr");
-    let err_t = thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = stderr.read_to_end(&mut b);
-        b
-    });
-
-    let mut buf = vec![0u8; frame_size];
-    let mut last_emit = Instant::now();
-    loop {
-        check_cancel(cancel)?;
-        let n = read_exact_or_eof(&mut stdout, &mut buf)?;
-        if n < frame_size {
-            break;
-        }
-        acc.push_y(&buf[..y_size]);
-        if acc.is_complete() {
-            break;
-        }
-        if progress_cb.is_some() && last_emit.elapsed().as_millis() >= 150 {
-            emit_progress(
-                progress_cb,
-                ProgressEvent::simple("decoding", 50.0, "Decoding JND frames..."),
-            );
-            last_emit = Instant::now();
-        }
-    }
-
-    drop(stdout);
-    guard.terminate_and_wait();
-    let _ = err_t.join();
-
+    scan_yuv420p_video(
+        video_path,
+        &info,
+        cancel,
+        progress_cb,
+        Some("Decoding JND frames..."),
+        |frame| {
+            acc.push_y(&frame[..y_size]);
+            acc.is_complete()
+        },
+    )?;
     let (blob, geom, rs_fixed, dupes, corrupt) = acc.finalize_blob().ok_or_else(|| {
         CoreError::Format("No valid stego-jnd payload found in video".to_string())
     })?;
@@ -930,25 +695,13 @@ pub fn inspect_jnd_video(
 ) -> Result<InspectResult> {
     let (blob, geom, info, _, _, _) =
         collect_jnd_blob(video_path, password, keyfile, stream_info, cancel, None)?;
-    let env = unpack_envelope(&blob, password, keyfile)?;
-    Ok(InspectResult {
-        stream: stream_info_jnd(&info, &geom),
-        header: HeaderInfo {
-            version: 1,
-            flags: u16::from(env.flags),
-            file_size: env.orig_size,
-            v_frame_bytes: (geom.payload_cap / geom.frames_per_packet) as u64,
-            a_frame_bytes: 0,
-            sha256_hex: env.sha256_hex(),
-            filename: env.filename,
-            header_len: 0,
-        },
-        stego_mode: Some("stego-jnd".to_string()),
-        encrypted: Some(env.is_encrypted),
-        compression: Some(env.compression),
-        stored_size: Some(env.stored_size),
-        is_text: Some(env.is_text),
-    })
+    build_inspect_result(
+        "stego-jnd",
+        stream_info_jnd(&info, &geom),
+        &blob,
+        password,
+        keyfile,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -971,75 +724,28 @@ pub fn decode_jnd_video(
         cancel,
         progress_cb,
     )?;
-    let env = unpack_envelope(&blob, password, keyfile)?;
-    let default_name = if env.is_text {
-        "message.txt"
-    } else {
-        "extracted.bin"
-    };
-    let safe_name = sanitize_output_filename(&env.filename, default_name);
-    let out_file = match output_path {
-        Some(p) if p.is_dir() => p.join(&safe_name),
-        Some(p) => p.to_path_buf(),
-        None => std::env::current_dir()?.join(&safe_name),
-    };
-    atomic_write_bytes(&out_file, &env.payload, force)?;
-    let text_preview = if env.is_text {
-        let end = env.payload.len().min(512);
-        Some(String::from_utf8_lossy(&env.payload[..end]).into_owned())
-    } else {
-        None
-    };
-    let elapsed = t0.elapsed().as_secs_f64();
-    emit_progress(
+    let frames_read = blob.len().div_ceil(geom.payload_cap) * geom.frames_per_packet;
+    finish_decode_result(
+        "stego-jnd",
+        video_path,
+        output_path,
+        force,
+        password,
+        keyfile,
+        stream_info_jnd(&info, &geom),
+        &blob,
+        frames_read,
+        rs_fixed,
+        dupes,
+        corrupt,
+        t0.elapsed().as_secs_f64(),
         progress_cb,
-        ProgressEvent::simple("finalizing", 100.0, "JND decode complete."),
-    );
-    Ok(DecodeResult {
-        video_path: video_path.to_string_lossy().into_owned(),
-        output_path: out_file.to_string_lossy().into_owned(),
-        file_size: env.orig_size,
-        sha256_hex: env.sha256_hex(),
-        frames_read: blob.len().div_ceil(geom.payload_cap) * geom.frames_per_packet,
-        elapsed_sec: elapsed,
-        filename: safe_name,
-        stream: stream_info_jnd(&info, &geom),
-        rs_corrected_bytes: Some(rs_fixed),
-        duplicate_frames_skipped: Some(dupes),
-        corrupt_frames_skipped: Some(corrupt),
-        stego_mode: Some("stego-jnd".to_string()),
-        encrypted: Some(env.is_encrypted),
-        compression: Some(env.compression),
-        stored_size: Some(env.stored_size),
-        is_text: Some(env.is_text),
-        text_preview,
-    })
+        "JND decode complete.",
+    )
 }
 
 pub(crate) fn stream_info_jnd(info: &BasicProbeInfo, geom: &JndGeometry) -> StreamInfo {
-    let fps = info.fps.max(1);
-    let v_fb = (geom.payload_cap / geom.frames_per_packet) as u64;
-    StreamInfo {
-        video_path: info.video_path.clone(),
-        container: Some(info.container.clone()),
-        file_size_bytes: info.file_size_bytes,
-        duration_sec: info.duration_sec,
-        width: info.width,
-        height: info.height,
-        fps,
-        pix_fmt: info.pix_fmt.clone(),
-        vcodec: Some(info.vcodec.clone()),
-        sample_rate: info.sample_rate,
-        channels: info.channels,
-        pcm_fmt: "s16le".to_string(),
-        acodec: if info.acodec.is_empty() {
-            None
-        } else {
-            Some(info.acodec.clone())
-        },
-        v_frame_bytes: v_fb,
-        a_frame_bytes: 0,
-    }
+    stream_info_stego(info, (geom.payload_cap / geom.frames_per_packet) as u64)
 }
 
 #[cfg(test)]
