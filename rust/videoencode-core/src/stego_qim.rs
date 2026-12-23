@@ -500,12 +500,9 @@ pub fn embed_bytes_smooth_in_y_plane(
     let total_bits = packet_bytes.len() * 8;
     let mut bit_pos = 0usize;
     let get_bit = |bp: usize| -> u8 { (packet_bytes[bp >> 3] >> (7 - (bp & 7))) & 1 };
-    let tv_min_f = f64::from(TV_MIN);
-    let tv_max_f = f64::from(TV_MAX);
 
     if bs == 16 {
         let (w1, w2, inv_norm) = SmoothBasis::new_16();
-        let mut after_buf = [0.0f64; 256];
         for &base in &plan.block_offsets {
             if bit_pos >= total_bits {
                 break;
@@ -549,44 +546,14 @@ pub fn embed_bytes_smooth_in_y_plane(
                 continue;
             }
 
-            let mut min_after = f64::INFINITY;
-            let mut max_after = f64::NEG_INFINITY;
             let mut ro = base;
-            let mut idx = 0usize;
             for r in 0..16 {
                 let a_h = dh * w1[r];
                 let a_v = dv * w2[r];
-                let row = &out[ro..ro + 16];
-                for c in 0..16 {
-                    let after = f64::from(row[c]) + (a_h * w2[c] + a_v * w1[c]);
-                    after_buf[idx] = after;
-                    if after < min_after {
-                        min_after = after;
-                    }
-                    if after > max_after {
-                        max_after = after;
-                    }
-                    idx += 1;
-                }
-                ro += width;
-            }
-
-            let dc = if min_after < tv_min_f {
-                (tv_min_f - min_after).ceil()
-            } else if max_after > tv_max_f {
-                -(max_after - tv_max_f).ceil()
-            } else {
-                0.0
-            };
-
-            let mut ro = base;
-            let mut idx = 0usize;
-            for _ in 0..16 {
                 let row = &mut out[ro..ro + 16];
-                for px in row.iter_mut() {
-                    let v = (after_buf[idx] + dc).round_ties_even() as i32;
-                    *px = v.clamp(TV_MIN, TV_MAX) as u8;
-                    idx += 1;
+                for (c, px) in row.iter_mut().enumerate() {
+                    let after = f64::from(*px) + (a_h * w2[c] + a_v * w1[c]);
+                    *px = (after.round_ties_even() as i32).clamp(TV_MIN, TV_MAX) as u8;
                 }
                 ro += width;
             }
@@ -595,7 +562,6 @@ pub fn embed_bytes_smooth_in_y_plane(
     }
 
     let basis = SmoothBasis::new(bs);
-    let mut after_buf = vec![0.0f64; bs * bs];
     for &base in &plan.block_offsets {
         if bit_pos >= total_bits {
             break;
@@ -646,44 +612,14 @@ pub fn embed_bytes_smooth_in_y_plane(
             continue;
         }
 
-        let mut min_after = f64::INFINITY;
-        let mut max_after = f64::NEG_INFINITY;
         let mut ro = base;
-        let mut idx = 0usize;
         for r in 0..bs {
             let a_h = dh * basis.w1[r];
             let a_v = dv * basis.w2[r];
-            let row = &out[ro..ro + bs];
-            for c in 0..bs {
-                let after = f64::from(row[c]) + (a_h * basis.w2[c] + a_v * basis.w1[c]);
-                after_buf[idx] = after;
-                if after < min_after {
-                    min_after = after;
-                }
-                if after > max_after {
-                    max_after = after;
-                }
-                idx += 1;
-            }
-            ro += width;
-        }
-
-        let dc = if min_after < tv_min_f {
-            (tv_min_f - min_after).ceil()
-        } else if max_after > tv_max_f {
-            -(max_after - tv_max_f).ceil()
-        } else {
-            0.0
-        };
-
-        let mut ro = base;
-        let mut idx = 0usize;
-        for _ in 0..bs {
             let row = &mut out[ro..ro + bs];
-            for px in row.iter_mut() {
-                let v = (after_buf[idx] + dc).round_ties_even() as i32;
-                *px = v.clamp(TV_MIN, TV_MAX) as u8;
-                idx += 1;
+            for (c, px) in row.iter_mut().enumerate() {
+                let after = f64::from(*px) + (a_h * basis.w2[c] + a_v * basis.w1[c]);
+                *px = (after.round_ties_even() as i32).clamp(TV_MIN, TV_MAX) as u8;
             }
             ro += width;
         }

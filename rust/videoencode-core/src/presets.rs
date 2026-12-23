@@ -20,6 +20,17 @@ pub const PRESET_NAMES: &[&str] = &[
     "stego-balanced",
     "stego-robust",
     "stego-stealth",
+    "stego-dsss",
+    "stego-jnd",
+    "stego-chroma",
+    "stego-temporal",
+    "stego-audio",
+    "stego-stdm",
+    "stego-jnd-wp",
+    "stego-dwt-svd",
+    "stego-iss",
+    "stego-videoseal",
+    "stego-pixelseal",
 ];
 
 pub const SUPPORTED_PIX_FMTS: &[&str] = &["rgb24", "bgr24", "rgba", "rgb48le", "rgba64le"];
@@ -33,7 +44,23 @@ pub const SUPPORTED_VCODECS: &[&str] = &[
     "h264_videotoolbox",
     "hevc_videotoolbox",
 ];
-pub const SUPPORTED_MODES: &[&str] = &["raw", "youtube", "stego-sei", "stego-perceptual"];
+pub const SUPPORTED_MODES: &[&str] = &[
+    "raw",
+    "youtube",
+    "stego-sei",
+    "stego-perceptual",
+    "stego-dsss",
+    "stego-jnd",
+    "stego-chroma",
+    "stego-temporal",
+    "stego-audio",
+    "stego-stdm",
+    "stego-jnd-wp",
+    "stego-dwt-svd",
+    "stego-iss",
+    "stego-videoseal",
+    "stego-pixelseal",
+];
 
 pub fn pix_fmt_bpp(pix_fmt: &str) -> Option<u64> {
     match pix_fmt {
@@ -186,7 +213,9 @@ impl EncodeConfig {
                 }
                 Ok(())
             }
-            "stego-sei" => Ok(()),
+            "stego-sei" | "stego-dsss" | "stego-jnd" | "stego-chroma" | "stego-temporal"
+            | "stego-audio" | "stego-stdm" | "stego-jnd-wp" | "stego-dwt-svd" | "stego-iss"
+            | "stego-videoseal" | "stego-pixelseal" => Ok(()),
             "stego-perceptual" => {
                 if self.block_size < 4 || !self.block_size.is_multiple_of(2) {
                     return Err(CoreError::InvalidInput(format!(
@@ -259,7 +288,20 @@ impl EncodeConfig {
     pub fn bpp(&self) -> u64 {
         if matches!(
             self.mode.as_str(),
-            "youtube" | "stego-sei" | "stego-perceptual"
+            "youtube"
+                | "stego-sei"
+                | "stego-perceptual"
+                | "stego-dsss"
+                | "stego-jnd"
+                | "stego-chroma"
+                | "stego-temporal"
+                | "stego-audio"
+                | "stego-stdm"
+                | "stego-jnd-wp"
+                | "stego-dwt-svd"
+                | "stego-iss"
+                | "stego-videoseal"
+                | "stego-pixelseal"
         ) {
             return 0;
         }
@@ -284,12 +326,83 @@ impl EncodeConfig {
             "stego-perceptual" => {
                 ((self.grid_cols() * self.grid_rows() * u64::from(self.bits_per_block)) / 8) / 255
             }
+            "stego-dsss" => {
+                let nb = self.grid_cols() * self.grid_rows();
+                if nb < 2040 {
+                    0
+                } else {
+                    ((nb / 3) / 2040).max(1)
+                }
+            }
+            "stego-jnd" => {
+                let buckets = (self.grid_cols() * self.grid_rows()) / 5;
+                ((buckets * 2) / 8) / 255
+            }
+            "stego-chroma" => {
+                let cw = u64::from(self.width / 2);
+                let ch = u64::from(self.height / 2);
+                let bs = u64::from(self.block_size.max(1));
+                let total_blocks = (cw / bs) * (ch / bs) * 2;
+                ((total_blocks * u64::from(self.bits_per_block.max(2))) / 8) / 255
+            }
+            "stego-temporal" => ((self.grid_cols() * self.grid_rows()) / 8) / 255,
             _ => 0,
         }
     }
 
     pub fn samples_per_frame(&self) -> u64 {
         u64::from(self.sample_rate.checked_div(self.fps).unwrap_or(0))
+    }
+
+    pub fn frames_per_packet(&self) -> u64 {
+        match self.mode.as_str() {
+            "stego-dsss" | "stego-temporal" | "stego-iss" => {
+                let nb = u64::from(self.width / 8) * u64::from(self.height / 8);
+                if nb >= 24_000 {
+                    48
+                } else {
+                    60
+                }
+            }
+            "stego-jnd" | "stego-stdm" => {
+                let nb = u64::from(self.width / 16) * u64::from(self.height / 16);
+                if nb >= 6_000 {
+                    48
+                } else {
+                    60
+                }
+            }
+            "stego-jnd-wp" => 60,
+            "stego-chroma" => {
+                let nb = u64::from((self.width / 2) / 8) * u64::from((self.height / 2) / 8) * 2;
+                if nb >= 12_000 {
+                    32
+                } else {
+                    60
+                }
+            }
+            "stego-dwt-svd" => {
+                let np = u64::from((self.width / 2) / 16) * u64::from((self.height / 2) / 8) * 2;
+                if np >= 6_000 {
+                    48
+                } else {
+                    60
+                }
+            }
+            "stego-videoseal" | "stego-pixelseal" => 12,
+            _ => 1,
+        }
+    }
+
+    pub fn packet_payload_bytes(&self) -> u64 {
+        match self.mode.as_str() {
+            "stego-dsss" | "stego-jnd" | "stego-chroma" | "stego-temporal" | "stego-stdm"
+            | "stego-jnd-wp" | "stego-dwt-svd" | "stego-iss" => (255u64
+                .saturating_sub(u64::from(self.rs_nsym)))
+            .saturating_sub(STG_FRAME_HEADER_SIZE),
+            "stego-videoseal" | "stego-pixelseal" => 12,
+            _ => self.v_frame_bytes(),
+        }
     }
 
     pub fn v_frame_bytes(&self) -> u64 {
@@ -302,19 +415,26 @@ impl EncodeConfig {
                 let rs_data = self.rs_codewords_per_frame() * (255 - u64::from(self.rs_nsym));
                 rs_data.saturating_sub(STG_FRAME_HEADER_SIZE)
             }
+            "stego-dsss" | "stego-jnd" | "stego-chroma" | "stego-temporal" | "stego-stdm"
+            | "stego-jnd-wp" | "stego-dwt-svd" | "stego-iss" | "stego-videoseal"
+            | "stego-pixelseal" => self.packet_payload_bytes() / self.frames_per_packet().max(1),
             "stego-sei" => SEI_NOMINAL_BYTES_PER_SEC / u64::from(self.fps.max(1)),
+            "stego-audio" => 0,
             _ => u64::from(self.width) * u64::from(self.height) * self.bpp(),
         }
     }
 
     pub fn a_frame_bytes(&self) -> u64 {
-        if matches!(
-            self.mode.as_str(),
-            "youtube" | "stego-sei" | "stego-perceptual"
-        ) {
-            0
-        } else {
-            self.samples_per_frame() * u64::from(self.channels) * self.bps()
+        match self.mode.as_str() {
+            "youtube" | "stego-sei" | "stego-perceptual" | "stego-dsss" | "stego-jnd"
+            | "stego-chroma" | "stego-temporal" | "stego-stdm" | "stego-jnd-wp"
+            | "stego-dwt-svd" | "stego-iss" | "stego-videoseal" | "stego-pixelseal" => 0,
+            "stego-audio" => {
+                // 74 payload bytes per 174 * 256 / 48000s (~79.7 B/s)
+                let bytes_per_sec = (74.0_f64 * 48_000.0 / (174.0 * 256.0)).round() as u64;
+                (bytes_per_sec / u64::from(self.fps.max(1))).max(1)
+            }
+            _ => self.samples_per_frame() * u64::from(self.channels) * self.bps(),
         }
     }
 
@@ -323,7 +443,15 @@ impl EncodeConfig {
     }
 
     pub fn video_bytes_per_sec(&self) -> u64 {
-        self.v_frame_bytes() * u64::from(self.fps)
+        match self.mode.as_str() {
+            "stego-dsss" | "stego-jnd" | "stego-chroma" | "stego-temporal" | "stego-stdm"
+            | "stego-jnd-wp" | "stego-dwt-svd" | "stego-iss" | "stego-videoseal"
+            | "stego-pixelseal" => {
+                (self.packet_payload_bytes() * u64::from(self.fps))
+                    / self.frames_per_packet().max(1)
+            }
+            _ => self.v_frame_bytes() * u64::from(self.fps),
+        }
     }
 
     pub fn audio_bytes_per_sec(&self) -> u64 {
@@ -339,7 +467,22 @@ impl EncodeConfig {
     }
 
     pub fn is_stego(&self) -> bool {
-        matches!(self.mode.as_str(), "stego-sei" | "stego-perceptual")
+        matches!(
+            self.mode.as_str(),
+            "stego-sei"
+                | "stego-perceptual"
+                | "stego-dsss"
+                | "stego-jnd"
+                | "stego-chroma"
+                | "stego-temporal"
+                | "stego-audio"
+                | "stego-stdm"
+                | "stego-jnd-wp"
+                | "stego-dwt-svd"
+                | "stego-iss"
+                | "stego-videoseal"
+                | "stego-pixelseal"
+        )
     }
 }
 
@@ -605,6 +748,226 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             crf: 16,
             smooth: true,
         },
+        "stego-dsss" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "s16le".into(),
+            acodec: "copy".into(),
+            mode: "stego-dsss".into(),
+            block_size: 8,
+            rs_nsym: 96,
+            min_frames: 48,
+            bits_per_block: 1,
+            qim_delta: 0,
+            crf: 18,
+            smooth: true,
+        },
+        "stego-jnd" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "s16le".into(),
+            acodec: "copy".into(),
+            mode: "stego-jnd".into(),
+            block_size: 16,
+            rs_nsym: 96,
+            min_frames: 48,
+            bits_per_block: 1,
+            qim_delta: 160,
+            crf: 17,
+            smooth: true,
+        },
+        "stego-chroma" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "s16le".into(),
+            acodec: "copy".into(),
+            mode: "stego-chroma".into(),
+            block_size: 8,
+            rs_nsym: 96,
+            min_frames: 32,
+            bits_per_block: 1,
+            qim_delta: 96,
+            crf: 17,
+            smooth: true,
+        },
+        "stego-temporal" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "s16le".into(),
+            acodec: "copy".into(),
+            mode: "stego-temporal".into(),
+            block_size: 8,
+            rs_nsym: 96,
+            min_frames: 48,
+            bits_per_block: 2,
+            qim_delta: 4,
+            crf: 17,
+            smooth: true,
+        },
+        "stego-stdm" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "s16le".into(),
+            acodec: "copy".into(),
+            mode: "stego-stdm".into(),
+            block_size: 16,
+            rs_nsym: 96,
+            min_frames: 48,
+            bits_per_block: 1,
+            qim_delta: 128,
+            crf: 17,
+            smooth: true,
+        },
+        "stego-jnd-wp" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "s16le".into(),
+            acodec: "copy".into(),
+            mode: "stego-jnd-wp".into(),
+            block_size: 16,
+            rs_nsym: 116,
+            min_frames: 60,
+            bits_per_block: 1,
+            qim_delta: 128,
+            crf: 17,
+            smooth: true,
+        },
+        "stego-dwt-svd" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "s16le".into(),
+            acodec: "copy".into(),
+            mode: "stego-dwt-svd".into(),
+            block_size: 8,
+            rs_nsym: 116,
+            min_frames: 48,
+            bits_per_block: 1,
+            qim_delta: 64,
+            crf: 17,
+            smooth: true,
+        },
+        "stego-iss" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "s16le".into(),
+            acodec: "copy".into(),
+            mode: "stego-iss".into(),
+            block_size: 8,
+            rs_nsym: 112,
+            min_frames: 48,
+            bits_per_block: 1,
+            qim_delta: 0,
+            crf: 17,
+            smooth: true,
+        },
+        "stego-videoseal" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "s16le".into(),
+            acodec: "copy".into(),
+            mode: "stego-videoseal".into(),
+            block_size: 16,
+            rs_nsym: 12,
+            min_frames: 132,
+            bits_per_block: 0,
+            qim_delta: 0,
+            crf: 18,
+            smooth: true,
+        },
+        "stego-pixelseal" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "s16le".into(),
+            acodec: "copy".into(),
+            mode: "stego-pixelseal".into(),
+            block_size: 16,
+            rs_nsym: 12,
+            min_frames: 132,
+            bits_per_block: 0,
+            qim_delta: 0,
+            crf: 18,
+            smooth: true,
+        },
+        "stego-audio" => EncodeConfig {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            pix_fmt: "yuv420p".into(),
+            vcodec: "libx264".into(),
+            container: "mp4".into(),
+            sample_rate: 48000,
+            channels: 2,
+            pcm_fmt: "f32le".into(),
+            acodec: "aac".into(),
+            mode: "stego-audio".into(),
+            block_size: 1,
+            rs_nsym: 32,
+            min_frames: 1,
+            bits_per_block: 0,
+            qim_delta: 0,
+            crf: 18,
+            smooth: false,
+        },
         _ => {
             return Err(CoreError::InvalidInput(format!(
                 "Unknown preset {:?}. Available: {:?}",
@@ -642,7 +1005,20 @@ pub fn build_config(preset: &str, ov: ConfigOverrides) -> Result<EncodeConfig> {
     let resolved_pcm = ov.pcm_fmt.unwrap_or(base.pcm_fmt);
     let resolved_acodec = if matches!(
         resolved_mode.as_str(),
-        "youtube" | "stego-sei" | "stego-perceptual"
+        "youtube"
+            | "stego-sei"
+            | "stego-perceptual"
+            | "stego-dsss"
+            | "stego-jnd"
+            | "stego-chroma"
+            | "stego-temporal"
+            | "stego-audio"
+            | "stego-stdm"
+            | "stego-jnd-wp"
+            | "stego-dwt-svd"
+            | "stego-iss"
+            | "stego-videoseal"
+            | "stego-pixelseal"
     ) {
         base.acodec
     } else {
@@ -698,9 +1074,26 @@ pub struct CapacityResult {
 }
 
 pub fn calculate_capacity(preset: &str, cfg: &EncodeConfig, duration_sec: f64) -> CapacityResult {
-    let v_bps = (cfg.video_bytes_per_sec() * 8) as f64;
+    let v_bps = if matches!(
+        cfg.mode.as_str(),
+        "stego-dsss"
+            | "stego-jnd"
+            | "stego-chroma"
+            | "stego-temporal"
+            | "stego-stdm"
+            | "stego-jnd-wp"
+            | "stego-dwt-svd"
+            | "stego-iss"
+            | "stego-videoseal"
+            | "stego-pixelseal"
+    ) {
+        (cfg.packet_payload_bytes() as f64 * f64::from(cfg.fps) * 8.0)
+            / (cfg.frames_per_packet().max(1) as f64)
+    } else {
+        (cfg.video_bytes_per_sec() * 8) as f64
+    };
     let a_bps = (cfg.audio_bytes_per_sec() * 8) as f64;
-    let total_bps = (cfg.total_bytes_per_sec() * 8) as f64;
+    let total_bps = v_bps + a_bps;
     let total_bytes = (cfg.total_bytes_per_sec() as f64 * duration_sec).max(0.0) as u64;
 
     CapacityResult {

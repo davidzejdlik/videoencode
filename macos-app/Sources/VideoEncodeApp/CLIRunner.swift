@@ -1,18 +1,15 @@
 import Foundation
 
 enum CLIError: LocalizedError {
-    case scriptNotFound(String)
-    case pythonNotFound
+    case cliNotFound(String)
     case cancelled
     case processFailed(code: Int32, message: String)
     case invalidJSON(String)
 
     var errorDescription: String? {
         switch self {
-        case .scriptNotFound(let hint):
-            return "Could not locate videoencode.py (\(hint))."
-        case .pythonNotFound:
-            return "Could not locate python3 interpreter."
+        case .cliNotFound(let hint):
+            return "Could not locate native videoencode CLI binary (\(hint))."
         case .cancelled:
             return "Operation cancelled."
         case .processFailed(let code, let message):
@@ -27,46 +24,47 @@ enum CLIError: LocalizedError {
 final class CLIRunner {
     static let shared = CLIRunner()
 
-    private static let pythonCandidates = [
-        "/Library/Frameworks/Python.framework/Versions/Current/bin/python3",
-        "/opt/homebrew/bin/python3",
-        "/usr/local/bin/python3",
-        "/usr/bin/python3"
-    ]
-
     private let decoder = JSONDecoder()
     private let stateLock = NSLock()
-    private var activeProcess: Process?
-    private var wasCancelled = false
+    private var activeMediaProcess: Process?
+    private var mediaCancelled = false
+    private var activeModelProcess: Process?
+    private var modelCancelled = false
 
     private init() {}
 
     func cancelCurrent() {
         stateLock.lock()
-        wasCancelled = true
-        let proc = activeProcess
+        mediaCancelled = true
+        let proc = activeMediaProcess
         stateLock.unlock()
         if let proc, proc.isRunning {
             proc.terminate()
         }
     }
 
-    func locateBundledNativeCLI() -> URL? {
-        let fm = FileManager.default
-        let candidate = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/MacOS/videoencode")
-        if fm.isExecutableFile(atPath: candidate.path) {
-            return candidate
+    func cancelModelDownload() {
+        stateLock.lock()
+        modelCancelled = true
+        let proc = activeModelProcess
+        stateLock.unlock()
+        if let proc, proc.isRunning {
+            proc.terminate()
         }
-        return nil
     }
 
-    func locateScript() throws -> URL {
+    func locateNativeCLI() throws -> URL {
         let fm = FileManager.default
 
-        if let envRoot = ProcessInfo.processInfo.environment["VIDEOENCODE_ROOT"], !envRoot.isEmpty {
-            let candidate = URL(fileURLWithPath: envRoot).appendingPathComponent("videoencode.py")
-            if fm.isExecutableFile(atPath: candidate.path) || fm.fileExists(atPath: candidate.path) {
+        let bundled = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/MacOS/videoencode")
+        if fm.isExecutableFile(atPath: bundled.path) {
+            return bundled
+        }
+
+        if let envBin = ProcessInfo.processInfo.environment["VIDEOENCODE_BIN"], !envBin.isEmpty {
+            let candidate = URL(fileURLWithPath: envBin)
+            if fm.isExecutableFile(atPath: candidate.path) {
                 return candidate
             }
         }
@@ -75,13 +73,14 @@ final class CLIRunner {
             Bundle.main.bundleURL,
             URL(fileURLWithPath: fm.currentDirectoryPath)
         ]
-
         for start in startURLs {
             var dir = start
             for _ in 0..<8 {
-                let candidate = dir.appendingPathComponent("videoencode.py")
-                if fm.fileExists(atPath: candidate.path) {
-                    return candidate
+                for rel in ["rust/target/release/videoencode", "rust/target/debug/videoencode"] {
+                    let candidate = dir.appendingPathComponent(rel)
+                    if fm.isExecutableFile(atPath: candidate.path) {
+                        return candidate
+                    }
                 }
                 let parent = dir.deletingLastPathComponent()
                 if parent.path == dir.path {
@@ -91,15 +90,7 @@ final class CLIRunner {
             }
         }
 
-        throw CLIError.scriptNotFound("checked VIDEOENCODE_ROOT, bundle parents, and current working directory")
-    }
-
-    func locatePython() throws -> String {
-        let fm = FileManager.default
-        for path in Self.pythonCandidates where fm.isExecutableFile(atPath: path) {
-            return path
-        }
-        throw CLIError.pythonNotFound
+        throw CLIError.cliNotFound("checked app bundle, VIDEOENCODE_BIN, and rust/target/{release,debug}/videoencode")
     }
 
     private func buildEnvironment() -> [String: String] {
@@ -117,21 +108,12 @@ final class CLIRunner {
     func run(
         arguments: [String],
         trackForCancel: Bool = true,
+        isModelOperation: Bool = false,
         onProgress: ((CLIProgressEvent) -> Void)? = nil,
         onLogLine: ((String) -> Void)? = nil
     ) async throws -> Data {
-        let nativeCLI = locateBundledNativeCLI()
-        let executableURL: URL
-        let processArgs: [String]
-        if let nativeCLI {
-            executableURL = nativeCLI
-            processArgs = arguments
-        } else {
-            let scriptURL = try locateScript()
-            let pythonPath = try locatePython()
-            executableURL = URL(fileURLWithPath: pythonPath)
-            processArgs = [scriptURL.path] + arguments
-        }
+        let executableURL = try locateNativeCLI()
+        let processArgs = arguments
         let env = buildEnvironment()
 
         return try await withCheckedThrowingContinuation { continuation in
@@ -199,8 +181,13 @@ final class CLIRunner {
 
                 if trackForCancel {
                     self.stateLock.lock()
-                    self.activeProcess = process
-                    self.wasCancelled = false
+                    if isModelOperation {
+                        self.activeModelProcess = process
+                        self.modelCancelled = false
+                    } else {
+                        self.activeMediaProcess = process
+                        self.mediaCancelled = false
+                    }
                     self.stateLock.unlock()
                 }
 
@@ -210,7 +197,11 @@ final class CLIRunner {
                     stderrHandle.readabilityHandler = nil
                     if trackForCancel {
                         self.stateLock.lock()
-                        self.activeProcess = nil
+                        if isModelOperation {
+                            self.activeModelProcess = nil
+                        } else {
+                            self.activeMediaProcess = nil
+                        }
                         self.stateLock.unlock()
                     }
                     continuation.resume(throwing: error)
@@ -239,9 +230,15 @@ final class CLIRunner {
                 var cancelled = false
                 if trackForCancel {
                     self.stateLock.lock()
-                    cancelled = self.wasCancelled
-                    self.activeProcess = nil
-                    self.wasCancelled = false
+                    if isModelOperation {
+                        cancelled = self.modelCancelled
+                        self.activeModelProcess = nil
+                        self.modelCancelled = false
+                    } else {
+                        cancelled = self.mediaCancelled
+                        self.activeMediaProcess = nil
+                        self.mediaCancelled = false
+                    }
                     self.stateLock.unlock()
                 }
 
@@ -430,5 +427,36 @@ final class CLIRunner {
             as: CapacityResult.self,
             trackForCancel: false
         )
+    }
+
+    func modelsList() async throws -> ModelsListReportDTO {
+        try await runJSON(["models", "list"], as: ModelsListReportDTO.self, trackForCancel: false)
+    }
+
+    func modelsDownload(
+        id: String,
+        force: Bool = false,
+        onProgress: ((CLIProgressEvent) -> Void)? = nil,
+        onLogLine: ((String) -> Void)? = nil
+    ) async throws {
+        var args = ["models", "download", id, "--progress"]
+        if force { args.append("--force") }
+        _ = try await run(
+            arguments: args,
+            trackForCancel: true,
+            isModelOperation: true,
+            onProgress: onProgress,
+            onLogLine: onLogLine
+        )
+    }
+
+    func modelsRemove(id: String) async throws {
+        _ = try await run(arguments: ["models", "remove", id], trackForCancel: false)
+    }
+
+    func modelsVerify(id: String?) async throws {
+        var args = ["models", "verify"]
+        if let id { args.append(id) }
+        _ = try await run(arguments: args, trackForCancel: false)
     }
 }

@@ -6,6 +6,7 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke,
     TextEdit, Ui, Vec2,
 };
+use videoencode_core::models::{ModelsListReport, WeightStatus};
 use videoencode_core::{
     capacity, keygen, preset_config, CancelToken, CapacityResult, CoreError, DecodeRequest,
     DecodeResult, EncodeRequest, EncodeResult, InspectResult, ProgressEvent, ToolsReport,
@@ -18,7 +19,8 @@ use crate::models::{
 };
 use crate::theme::{self, card_frame, kv_row, pill_badge, tinted_banner_frame, Palette};
 use crate::worker::{
-    spawn_decode, spawn_encode, spawn_inspect, spawn_probe_tools, WorkerChannel, WorkerMessage,
+    spawn_decode, spawn_encode, spawn_inspect, spawn_model_download, spawn_model_list,
+    spawn_model_remove, spawn_model_verify, spawn_probe_tools, WorkerChannel, WorkerMessage,
 };
 
 const MAX_LOG_ENTRIES: usize = 500;
@@ -36,6 +38,12 @@ pub struct VideoEncodeApp {
     pub stego_repeats: usize,
     pub show_preset_explanation: bool,
     pub show_how_it_works: bool,
+    pub show_model_manager: bool,
+    pub models_report: Option<ModelsListReport>,
+    pub model_busy: bool,
+    pub model_cancel: Option<CancelToken>,
+    pub model_status_msg: Option<String>,
+    pub model_progress_pct: f32,
 
     pub youtube_url_text: String,
     pub output_path: Option<PathBuf>,
@@ -92,6 +100,12 @@ impl VideoEncodeApp {
             stego_repeats: 2,
             show_preset_explanation: true,
             show_how_it_works: false,
+            show_model_manager: false,
+            models_report: None,
+            model_busy: false,
+            model_cancel: None,
+            model_status_msg: None,
+            model_progress_pct: 0.0,
             youtube_url_text: String::new(),
             output_path: None,
             preset: PresetOption::Max,
@@ -617,6 +631,17 @@ impl VideoEncodeApp {
     pub fn handle_worker_message(&mut self, msg: WorkerMessage) {
         match msg {
             WorkerMessage::Progress(ev) => {
+                if self.model_busy && ev.phase == "downloading" {
+                    if let Some(p) = ev.percent {
+                        self.model_progress_pct = (p as f32 / 100.0).clamp(0.0, 1.0);
+                    }
+                    self.model_status_msg = Some(format!(
+                        "{} ({:.1}%)",
+                        ev.message,
+                        ev.percent.unwrap_or(0.0)
+                    ));
+                    return;
+                }
                 self.status_message = ev.message.clone();
                 let now = Instant::now();
                 let phase_changed = self.last_logged_phase.as_deref() != Some(ev.phase.as_str());
@@ -713,6 +738,56 @@ impl VideoEncodeApp {
                 self.tools_report = report;
                 self.log_tool_diagnostics();
             }
+            WorkerMessage::ModelsListed(report) => {
+                self.models_report = Some(report);
+            }
+            WorkerMessage::ModelDownloadDone(res) => {
+                self.model_busy = false;
+                self.model_cancel = None;
+                match res {
+                    Ok(done) => {
+                        self.model_progress_pct = 1.0;
+                        self.model_status_msg = Some(format!("Verified {}", done.id));
+                        self.append_log(
+                            format!("Model ready: {} ({} B)", done.id, done.size_bytes),
+                            LogLevel::Success,
+                        );
+                    }
+                    Err(err) => {
+                        self.model_status_msg = Some(err.to_string());
+                        self.append_log(format!("Model download error: {err}"), LogLevel::Error);
+                    }
+                }
+                // Trigger refresh on next paint if needed via flag
+            }
+            WorkerMessage::ModelRemoveDone(res) => {
+                self.model_busy = false;
+                match res {
+                    Ok(rm) => {
+                        self.model_status_msg = Some(format!("Removed {}", rm.id));
+                        self.append_log(format!("Removed model cache: {}", rm.id), LogLevel::Info);
+                    }
+                    Err(err) => {
+                        self.model_status_msg = Some(err.to_string());
+                        self.append_log(format!("Model remove error: {err}"), LogLevel::Error);
+                    }
+                }
+            }
+            WorkerMessage::ModelVerifyDone(res) => {
+                self.model_busy = false;
+                match res {
+                    Ok(rep) => {
+                        self.model_status_msg = Some(if rep.ok {
+                            "All cached models verified".to_string()
+                        } else {
+                            "One or more models missing or corrupt".to_string()
+                        });
+                    }
+                    Err(err) => {
+                        self.model_status_msg = Some(err.to_string());
+                    }
+                }
+            }
         }
     }
 
@@ -788,6 +863,10 @@ impl VideoEncodeApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("? How It Works").clicked() {
                     self.show_how_it_works = true;
+                }
+                if ui.button("Models").clicked() {
+                    self.show_model_manager = true;
+                    spawn_model_list(self.worker.tx.clone(), ctx.clone());
                 }
 
                 if self.mode == AppMode::Encode {
@@ -1312,7 +1391,17 @@ impl VideoEncodeApp {
                                 .strong()
                                 .color(palette.muted),
                         );
-                        for p in PresetOption::STEGO_GROUP {
+                        for p in PresetOption::STEGO_TIER1_GROUP {
+                            ui.selectable_value(&mut self.preset, p, p.title());
+                        }
+                        ui.separator();
+                        ui.label(
+                            RichText::new(PresetOption::StegoVideoseal.category())
+                                .size(11.0)
+                                .strong()
+                                .color(palette.muted),
+                        );
+                        for p in PresetOption::STEGO_TIER2_GROUP {
                             ui.selectable_value(&mut self.preset, p, p.title());
                         }
                     });
@@ -1321,6 +1410,73 @@ impl VideoEncodeApp {
 
         if self.preset != old_preset {
             self.on_preset_changed(old_preset);
+        }
+
+        if let Some(mid) = self.preset.model_id() {
+            if self.models_report.is_none() {
+                spawn_model_list(self.worker.tx.clone(), ui.ctx().clone());
+            }
+            card_frame(palette).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let (w_label, rt_label, can_dl) = if let Some(rep) = &self.models_report {
+                    let m_opt = rep.models.iter().find(|m| m.id == mid);
+                    let wl = match m_opt.map(|m| m.weight_status) {
+                        Some(WeightStatus::CachedVerified) => "Weights: Verified ✓".to_string(),
+                        Some(WeightStatus::CorruptMismatch) => "Weights: Corrupt ✗".to_string(),
+                        _ => "Weights: Not downloaded".to_string(),
+                    };
+                    let rl = if rep.runtime.ready {
+                        format!(
+                            "Runtime: PyTorch {} ({})",
+                            rep.runtime.torch_version.as_deref().unwrap_or("?"),
+                            rep.runtime.device.as_deref().unwrap_or("cpu")
+                        )
+                    } else {
+                        "Runtime: Missing PyTorch".to_string()
+                    };
+                    let need_dl = m_opt
+                        .map(|m| m.weight_status != WeightStatus::CachedVerified)
+                        .unwrap_or(true);
+                    (wl, rl, need_dl)
+                } else {
+                    (
+                        "Weights: Checking…".to_string(),
+                        "Runtime: Checking…".to_string(),
+                        false,
+                    )
+                };
+                ui.horizontal_wrapped(|ui| {
+                    pill_badge(ui, &w_label, palette.pill_bg, ui.visuals().text_color());
+                    pill_badge(ui, &rt_label, palette.pill_bg, ui.visuals().text_color());
+                    if can_dl && !self.model_busy && ui.small_button("Download Model").clicked() {
+                        let cancel = CancelToken::new();
+                        self.model_cancel = Some(cancel.clone());
+                        self.model_busy = true;
+                        self.model_progress_pct = 0.0;
+                        spawn_model_download(
+                            self.worker.tx.clone(),
+                            ui.ctx().clone(),
+                            mid.to_string(),
+                            false,
+                            cancel,
+                        );
+                    }
+                    if ui.small_button("Manage Models…").clicked() {
+                        self.show_model_manager = true;
+                        spawn_model_list(self.worker.tx.clone(), ui.ctx().clone());
+                    }
+                });
+                if let Some(rep) = &self.models_report {
+                    if !rep.runtime.ready {
+                        ui.label(
+                            RichText::new(format!("Setup: {}", rep.runtime.setup_command))
+                                .monospace()
+                                .size(10.0)
+                                .color(palette.muted),
+                        );
+                    }
+                }
+            });
         }
 
         ui.label(
@@ -2144,6 +2300,136 @@ impl VideoEncodeApp {
             });
     }
 
+    fn render_model_manager_modal(&mut self, ctx: &egui::Context, palette: &Palette) {
+        if !self.show_model_manager {
+            return;
+        }
+        let mut open = self.show_model_manager;
+        egui::Window::new("Neural Model Manager")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_size([560.0, 380.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Refresh").clicked() {
+                        spawn_model_list(self.worker.tx.clone(), ctx.clone());
+                    }
+                    if ui
+                        .add_enabled(!self.model_busy, egui::Button::new("Verify All"))
+                        .clicked()
+                    {
+                        self.model_busy = true;
+                        spawn_model_verify(self.worker.tx.clone(), ctx.clone(), None);
+                    }
+                    if let Some(rep) = &self.models_report {
+                        if ui.button("Reveal Cache Folder").clicked() {
+                            let _ = reveal_in_file_manager(Path::new(&rep.cache_dir));
+                        }
+                    }
+                });
+                ui.separator();
+                if let Some(msg) = &self.model_status_msg {
+                    ui.label(RichText::new(msg).size(11.5).color(palette.muted));
+                }
+                if self.model_busy {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::ProgressBar::new(self.model_progress_pct).show_percentage());
+                        if ui.button("Cancel Download").clicked() {
+                            if let Some(c) = &self.model_cancel {
+                                c.cancel();
+                            }
+                        }
+                    });
+                }
+                if let Some(rep) = self.models_report.clone() {
+                    ui.label(
+                        RichText::new(format!("Cache: {}", rep.cache_dir))
+                            .size(10.5)
+                            .color(palette.subtle_text),
+                    );
+                    ui.add_space(4.0);
+                    let rt_txt = if rep.runtime.ready {
+                        format!(
+                            "Runtime Ready: PyTorch {} ({})",
+                            rep.runtime.torch_version.as_deref().unwrap_or("?"),
+                            rep.runtime.device.as_deref().unwrap_or("cpu")
+                        )
+                    } else {
+                        format!("Missing PyTorch Runtime — {}", rep.runtime.setup_command)
+                    };
+                    ui.label(RichText::new(rt_txt).size(11.0));
+                    ui.add_space(8.0);
+                    for m in rep.models {
+                        card_frame(palette).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} ({})",
+                                            m.display_name, m.license
+                                        ))
+                                        .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} • {} • {:?}",
+                                            m.format,
+                                            Formatters::bytes(m.size_bytes),
+                                            m.weight_status
+                                        ))
+                                        .size(11.0)
+                                        .color(palette.muted),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if m.weight_status == WeightStatus::CachedVerified {
+                                        if ui
+                                            .add_enabled(
+                                                !self.model_busy,
+                                                egui::Button::new("Remove"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.model_busy = true;
+                                            spawn_model_remove(
+                                                self.worker.tx.clone(),
+                                                ctx.clone(),
+                                                m.id.clone(),
+                                            );
+                                        }
+                                    } else if ui
+                                        .add_enabled(
+                                            !self.model_busy,
+                                            egui::Button::new("Download"),
+                                        )
+                                        .clicked()
+                                    {
+                                        let cancel = CancelToken::new();
+                                        self.model_cancel = Some(cancel.clone());
+                                        self.model_busy = true;
+                                        self.model_progress_pct = 0.0;
+                                        spawn_model_download(
+                                            self.worker.tx.clone(),
+                                            ctx.clone(),
+                                            m.id.clone(),
+                                            false,
+                                            cancel,
+                                        );
+                                    }
+                                });
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                } else {
+                    ui.label("Loading model registry…");
+                }
+            });
+        self.show_model_manager = open;
+    }
+
     fn render_how_it_works_modal(&mut self, ctx: &egui::Context, palette: &Palette) {
         if !self.show_how_it_works {
             return;
@@ -2174,7 +2460,7 @@ impl VideoEncodeApp {
                         card_frame(palette).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new("1. Compare the 4 Encoding Families")
+                                RichText::new("1. Compare the Encoding Families")
                                     .size(13.0)
                                     .strong(),
                             );
@@ -2201,7 +2487,12 @@ impl VideoEncodeApp {
                                         ("Raw Lossless", "1–16 GB/s", "No (exact copy)", "No (noise)"),
                                         ("YouTube Synthetic", "16–420 KB/s", "Yes (even 360p)", "No (B/W grid)"),
                                         ("Stego SEI (Bitstream)", "1–10+ MB/s", "No (remux only)", "Yes (identical!)"),
-                                        ("Stego QIM (Perceptual)", "34–291 KB/s", "Yes (CRF 20–28)", "Yes (subtle)"),
+                                        ("Stego Audio (FFT)", "~80 B/s", "Yes (AAC/audio)", "Yes (video untouched!)"),
+                                        ("Stego DSSS (Spread-Spec)", "~1.0 KB/s", "High (CRF ≤ 28)", "Near-invisible (±2)"),
+                                        ("Stego Temporal (GOP-4)", "~3.4 KB/s", "Medium (CRF ≤ 24)", "Very clean stills"),
+                                        ("Stego JND (Adaptive)", "~8.9 KB/s", "Med–High (CRF ≤ 25)", "Flat/dark untouched!"),
+                                        ("Stego Chroma (Cb/Cr)", "~13.6 KB/s", "Medium (CRF ≤ 24)", "Luma untouched (∞ dB)"),
+                                        ("Stego QIM (Perceptual)", "33–291 KB/s", "Yes (CRF 20–28)", "Subtle–moderate"),
                                     ] {
                                         ui.label(RichText::new(row.0).size(11.5).strong());
                                         ui.label(RichText::new(row.1).size(11.5).monospace());
@@ -2216,7 +2507,7 @@ impl VideoEncodeApp {
                         card_frame(palette).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new("2. Stego SEI vs. Stego QIM — Which should I pick?")
+                                RichText::new("2. Steganography Methods — Which should I pick?")
                                     .size(13.0)
                                     .strong(),
                             );
@@ -2227,16 +2518,32 @@ impl VideoEncodeApp {
                                     "Embeds encrypted data chunks inside standard H.264/HEVC metadata packets (SEI NALUs). Zero transcoding means instant speed, huge capacity, and 100% unchanged pixels. Best for AirDrop, USB, Drive, or direct downloads. Re-uploading to YouTube/WhatsApp strips it.",
                                 ),
                                 (
-                                    "Stego High (QIM 8×8, 3b/blk):",
-                                    "Modulates tiny quadrant brightness patterns inside the luma (Y) channel (~291 KB/s). Best when you want high capacity inside a watchable clip with minimal re-encoding (CRF ≤ 20).",
+                                    "Stego DSSS (Spatial + Temporal Spread-Spectrum):",
+                                    "Spreads each bit across 192 balanced 2×2 chips in 3 shuffled 16×16 luma blocks held over 4 frames using Improved Spread Spectrum (±2 luma max). Near-invisible even on solid dark backgrounds and highly resilient to compression (~1.0 KB/s).",
                                 ),
                                 (
-                                    "Stego Balanced (QIM 16×16, 3b/blk):",
-                                    "Spreads 3 bits across larger 16×16 blocks with RS(255,191) error correction (~62 KB/s). Survives medium compression like CRF 25.",
+                                    "Stego JND (Content-Adaptive Texture Masking):",
+                                    "Scores neighbor brightness contrast per 16×16 block and skips flat/dark areas completely (0 pixel change!). Only textured regions (fur, edges, detail) carry smooth sine QIM bits (~8.9 KB/s).",
                                 ),
                                 (
-                                    "Stego Robust (QIM 16×16, 2b/blk):",
-                                    "Uses wide spacing and strong RS(255,163) parity plus frame repeats (~34 KB/s). Built to survive harsh CRF 28 transcodes and aggressive re-encoding.",
+                                    "Stego Chroma (Cb/Cr Chrominance):",
+                                    "Leaves the luma (Y) brightness plane 100% untouched and modulates only the U/V color channels with smooth 16×16 sine QIM, exploiting the eye's lower sensitivity to subtle color shifts (~13.6 KB/s).",
+                                ),
+                                (
+                                    "Stego Temporal (Inter-Frame GOP-4):",
+                                    "Encodes bits in subtle temporal differences across 4-frame groups ([f0+f1] − [f2+f3]) with a normalized 2D sine window, removing spatial blockiness from still frames and screenshots (~3.4 KB/s).",
+                                ),
+                                (
+                                    "Stego Audio (FFT Frequency Pairs):",
+                                    "Copies the video stream untouched (-c:v copy) and hides shortened RS(128,96) packets in audio FFT frequency-pair magnitudes (1.5–10.5 kHz) with a 16-bit sync word (~80 B/s). Requires a non-silent audio track.",
+                                ),
+                                (
+                                    "Stego Stealth (Smooth QIM 16×16, 2b/blk):",
+                                    "Uses a zero-seam 2D sine window (Δ=12, RS 159) with circular-mean multi-frame combining across the whole frame (~32.7 KB/s).",
+                                ),
+                                (
+                                    "Stego High / Balanced / Robust (Walsh-Hadamard QIM):",
+                                    "Higher-capacity uniform luma QIM modes (34–291 KB/s) for denser files when slight texture noise on flat backgrounds is acceptable (survive CRF 22–28).",
                                 ),
                             ] {
                                 ui.label(RichText::new(lead).size(11.5).strong());
@@ -2353,6 +2660,7 @@ impl eframe::App for VideoEncodeApp {
         });
 
         self.render_how_it_works_modal(ctx, &palette);
+        self.render_model_manager_modal(ctx, &palette);
 
         if self.smoke_test {
             self.smoke_frames_rendered += 1;
@@ -2456,7 +2764,7 @@ mod tests {
 
     #[test]
     fn all_presets_present_and_valid_in_core() {
-        assert_eq!(PresetOption::ALL.len(), 13);
+        assert_eq!(PresetOption::ALL.len(), 24);
         for p in PresetOption::ALL {
             assert!(
                 preset_config(p.id()).is_ok(),

@@ -1,14 +1,26 @@
 # videoencode
 
-Fast native Rust core engine, CLI (`videoencode`), and cross-platform Windows & Linux desktop GUI (`videoencode-gui`) — alongside the pure-Python 3 reference implementation (`videoencode.py`) and native macOS SwiftUI app (`macos-app/`) — for packing arbitrary binary files into video and audio streams:
+Fast native Rust core engine, CLI (`videoencode`), cross-platform Windows & Linux desktop GUI (`videoencode-gui`), and native macOS SwiftUI app (`macos-app/`) for packing arbitrary binary files into video and audio streams:
 
 1. **Raw lossless maximum-bitrate mode** (`.nut` / `.mkv`) — packs bytes into raw/FFV1 video + uncompressed PCM audio for 100% bit-exact local storage.
 2. **YouTube-resilient mode** (`.mp4`) — packs bytes into luma-only macroblocks with byte-interleaved Reed-Solomon FEC, CRC32 per frame, deduplication, and silent AAC audio to survive YouTube's lossy H.264/VP9/AV1 re-encoding, chroma subsampling, metadata stripping, frame drops/duplicates, and even 360p downscaling. Supports direct decoding and inspection from YouTube URLs via `yt-dlp`.
 3. **Cover-video steganography modes** (`.mp4`) — hide files (e.g., photos) or inline secret text inside existing, watchable videos with auto-compression (`zlib`/`xz`) and optional **AES-256-GCM** encryption:
    - **Bitstream SEI (`stego-sei`)**: zero re-encoding H.264/HEVC `user_data_unregistered` SEI injection (instant, bit-identical video, survives MP4/MKV remuxing).
+   - **Spread-Spectrum (`stego-dsss`, `VSD1` v2)**: 8×8 quadrant-Walsh 2-frame temporal differential spread-spectrum (`-bf 0`, `block_min_Y >= 32`, `F_pkt = 48/60`, GMD soft-erasure `RS(255,159)`).
+   - **Content-Adaptive / JND (`stego-jnd`, `VSJ1` v2)**: 16×16 quadrant-Walsh 1-bit QIM (`Δ=160`) with zero-DC balanced pair diffusion and strict dark/flat exclusion.
+   - **Chrominance (`stego-chroma`, `VSC1` v2)**: 8×8 chroma (`16×16` luma footprint) `W_diag` QIM (`Δ=80`), luma `Y` plane 100% untouched.
+   - **Temporal Modulation (`stego-temporal`, `VST1` v2)**: inter-frame 8×8×4 dual-Walsh cubes (`τ = [+1,-1,-1,+1]`, `-bf 0`) eliminating spatial block noise.
+   - **STDM (`stego-stdm`, `VSS1`)**: 16×16 3-mode quadrant-Walsh spread-transform dither modulation (`Δ=128`, balanced pair diffusion, `RS(255,159)`).
+   - **JND Wet-Paper (`stego-jnd-wp`, `VSW1`)**: 255 RS-byte-aligned 8×20 wet-paper parity stripes solved via exact GF(2) Gaussian elimination strictly on dry textured 16×16 blocks (`RS(255,139)`).
+   - **DWT-SVD Chroma (`stego-dwt-svd`, `VSDW`)**: block-local 8×8 orthonormal Haar DWT + paired 4×4 `LL1` cyclic Jacobi SVD differential `σ₁(A)−σ₁(B)` in `Cb`/`Cr` (`Y` plane 100% untouched, `RS(255,139)`).
+   - **Spatiotemporal ISS (`stego-iss`, `VSI1`)**: 8×8×4 quadrant-Walsh Improved Spread Spectrum host-interference cancellation (`τ = [+1,-1,-1,+1]`, `-bf 0`, `RS(255,143)`).
+   - **Audio-Track FFT (`stego-audio`)**: stream-copies video untouched (`-c:v copy`) and embeds shortened `RS(128,96)` packets inside audio FFT frequency-pair magnitudes (1.5–10.5 kHz).
    - **Perceptual QIM (`stego-stealth`, `stego-high`, `stego-balanced`, `stego-robust`)**: key-dithered Walsh-Hadamard QIM (and zero-seam 2D sine-windowed smooth QIM in `stego-stealth` with circular-mean multi-frame soft-combining) on luma (`Y`) blocks + Reed-Solomon FEC to survive lossy H.264 re-encoding (up to CRF 28).
+   - **Tier 2 Neural On-Demand (`stego-videoseal`, `stego-pixelseal`, `VS256`)**: multi-segment 256-bit framing (`12 B` net payload + CRC-16/CCITT + shortened `RS(32,20)` per segment, `>= 4.5s` cover) with host-side BT.709 dark-flat `ΔY` safety gate and on-demand verified model downloads (requires Python + PyTorch; `stego-pixelseal` also requires the `videoseal` package).
 
-All Rust and Python implementations are 100% wire- and file-format compatible (`VENC0001`, `VYTB`, `VSTE`, `VENCSEI1`, `VSTG`).
+> **Note on DVMark / DINVMark:** DVMark (`arXiv:2104.12734`) and DINVMark (`arXiv:2509.17416`) are intentionally **not** included in the on-demand model registry because neither paper has official public code or pretrained weights upstream.
+
+All modes use versioned wire formats (`VENC0001`, `VYTB`, `VSTE`, `VENCSEI1`, `VSTG`, `VSD1`, `VSJ1`, `VSC1`, `VST1`, `VSS1`, `VSW1`, `VSDW`, `VSI1`, `VSA1`, `VS256`).
 
 ---
 
@@ -49,7 +61,7 @@ sudo dnf install -y ffmpeg yt-dlp
 sudo pacman -S --needed ffmpeg yt-dlp
 ```
 
-*(For Python reference / cross-compatibility tests only: Python 3.10+ and `pip install cryptography`.)*
+*(For optional Tier 2 neural steganography modes `stego-videoseal` / `stego-pixelseal` only: Python 3.10+ with PyTorch; `stego-pixelseal` also requires the `videoseal` package.)*
 
 ---
 
@@ -119,6 +131,17 @@ gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
 | `youtube-4k` | 3840x2160 @ 30 fps | `yuv420p` (8×8 luma) | `libx264` / `.mp4` + RS(255,223) | silent 48 kHz AAC | **~3.37 Mbps (~420.8 KB/s)** |
 | `youtube-safe` | 1920x1080 @ 30 fps | `yuv420p` (16×16 luma) | `libx264` / `.mp4` + RS(255,191) | silent 48 kHz AAC | **~132 kbps (~16.5 KB/s)** |
 | `stego-sei` | Matches cover | H.264/HEVC SEI NALUs | Stream copy (no transcode) | copied untouched | **1–10+ MB/s** *(nominal)* |
+| `stego-dsss` | Matches cover (1080p ref) | `yuv420p` (ISS 16×16, T=4, ±2 luma) | `libx264` / `.mp4` + RS(255,159) | copied untouched | **~1.0 KB/s** |
+| `stego-jnd` | Matches cover (1080p ref) | `yuv420p` (JND texture-masked smooth QIM) | `libx264` / `.mp4` + RS(255,159) | copied untouched | **~8.9 KB/s** |
+| `stego-chroma` | Matches cover (1080p ref) | `yuv420p` (Cb/Cr only, Y untouched) | `libx264` / `.mp4` + RS(255,159) | copied untouched | **~13.6 KB/s** |
+| `stego-temporal` | Matches cover (1080p ref) | `yuv420p` (8×8×4 dual-Walsh temporal) | `libx264` / `.mp4` + RS(255,159) | copied untouched | **~85 B/s** |
+| `stego-stdm` | Matches cover (1080p ref) | `yuv420p` (16×16 3-mode STDM, Δ=128) | `libx264` / `.mp4` + RS(255,159) | copied untouched | **~85 B/s** |
+| `stego-jnd-wp` | Matches cover (1080p ref) | `yuv420p` (16×16 wet-paper GF(2) 8×20) | `libx264` / `.mp4` + RS(255,139) | copied untouched | **~58 B/s** |
+| `stego-dwt-svd` | Matches cover (1080p ref) | `yuv420p` (Cb/Cr Haar DWT + Jacobi SVD) | `libx264` / `.mp4` + RS(255,139) | copied untouched | **~73 B/s** |
+| `stego-iss` | Matches cover (1080p ref) | `yuv420p` (8×8×4 ISS quadrant-Walsh) | `libx264` / `.mp4` + RS(255,143) | copied untouched | **~75 B/s** |
+| `stego-videoseal` | Matches cover (>= 4.5s) | `yuv420p` (VS256 + dark-flat gate) | On-demand MIT `.jit` (228 MB) | copied untouched | **~30 B/s** |
+| `stego-pixelseal` | Matches cover (>= 4.5s) | `yuv420p` (VS256 + dark-flat gate) | On-demand MIT `.pth` (1.24 GB) | copied untouched | **~30 B/s** |
+| `stego-audio` | Matches cover | Video untouched (`-c:v copy`) | Stream copy / `.mp4` | 48 kHz FFT + RS(128,96) | **~80 B/s** |
 | `stego-stealth` | Matches cover (1080p ref) | `yuv420p` (smooth 16×16 sine QIM, 2 b/blk) | `libx264` / `.mp4` + RS(255,159) | copied untouched | **~262 kbps (~32.7 KB/s)** |
 | `stego-high` | Matches cover (1080p ref) | `yuv420p` (8×8 QIM, 3 b/blk) | `libx264` / `.mp4` + RS(255,207) | copied untouched | **~2.33 Mbps (~291 KB/s)** |
 | `stego-balanced` | Matches cover (1080p ref) | `yuv420p` (16×16 QIM, 3 b/blk) | `libx264` / `.mp4` + RS(255,191) | copied untouched | **~499 kbps (~62.4 KB/s)** |
@@ -128,7 +151,7 @@ gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
 
 ## CLI Usage
 
-Examples below use the native `videoencode` binary (you can substitute `python3 videoencode.py` for identical behavior):
+Examples below use the native `videoencode` binary:
 
 ```bash
 # Check raw capacity for a preset and duration
@@ -145,6 +168,17 @@ videoencode info secret.nut
 
 # Decode and verify SHA-256 checksum (auto-detects raw vs. YouTube vs. stego format)
 videoencode decode secret.nut -o restored.bin
+
+# Optional --preset hint skips auto-detection fan-out and targets one decoder directly
+videoencode decode cover_stego.mp4 --preset stego-iss -p "passphrase" -o restored.bin
+
+# Manage on-demand Tier 2 neural steganography models (no weights bundled in releases)
+videoencode models list
+videoencode models check videoseal-1.0
+videoencode models download videoseal-1.0 --progress
+videoencode models verify
+videoencode models remove videoseal-1.0
+videoencode models path
 
 # Encode for YouTube upload (H.264 MP4 + luma blocks + Reed-Solomon FEC + silent AAC)
 videoencode encode secret.bin -o secret_yt.mp4 --preset youtube
@@ -198,17 +232,6 @@ cargo test --workspace
 
 # Run the native Rust encode/decode benchmark smoke test
 cargo test --release -p videoencode-core --test bench_smoke -- --nocapture
-```
-
-### Run Python Reference & Python <-> Rust Cross-Compatibility Tests
-
-From the repository root (requires Python 3.10+ and `pip install cryptography`):
-
-```bash
-# Optionally point VIDEOENCODE_BIN to a specific Rust CLI binary
-export VIDEOENCODE_BIN="$PWD/rust/target/release/videoencode"
-
-python3 -B -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 ---

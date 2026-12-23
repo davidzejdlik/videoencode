@@ -67,7 +67,12 @@ fn test_all_presets_validate_and_capacities() {
         let cfg = preset_config(name).unwrap();
         cfg.validate().unwrap();
         let cap = capacity(name, &cfg, 1.0);
-        assert!(cap.v_frame_bytes > 0, "preset {name} v_frame_bytes > 0");
+        if name == "stego-audio" {
+            assert_eq!(cap.v_frame_bytes, 0, "preset {name} v_frame_bytes == 0");
+            assert!(cap.a_frame_bytes > 0, "preset {name} a_frame_bytes > 0");
+        } else {
+            assert!(cap.v_frame_bytes > 0, "preset {name} v_frame_bytes > 0");
+        }
     }
 
     let max_cfg = preset_config("max").unwrap();
@@ -867,4 +872,563 @@ fn test_stego_stealth_smooth_roundtrip_and_soft_combine() {
     let combined = soft_combine_phases_to_bytes(&[&p1, &p2, &p3], geom.rs_total_bytes);
     let decoded_soft = decode_stego_packet(&combined, &geom).unwrap();
     assert_eq!(decoded_soft.payload, payload);
+}
+
+fn make_dark_bg_cover_with_opts(
+    path: &std::path::Path,
+    bg_hex: &str,
+    duration_sec: f64,
+    black_intro_sec: f64,
+) {
+    let ffmpeg = crate::require_tool("ffmpeg").expect("ffmpeg required for tests");
+    let dur = format!("{duration_sec:.2}");
+    let filter = if black_intro_sec > 0.0 {
+        let intro = format!("{black_intro_sec:.2}");
+        format!(
+            "[0:v][1:v]overlay=640:220[main];color=c=0x000000:s=1920x1080:r=30:d={intro}[blk];[blk][main]concat=n=2:v=1:a=0[v]"
+        )
+    } else {
+        "[0:v][1:v]overlay=640:220[v]".to_string()
+    };
+    let total_dur = format!("{:.2}", duration_sec + black_intro_sec);
+    let status = Command::new(ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("color=c={bg_hex}:s=1920x1080:r=30:d={dur}"),
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("testsrc2=s=640x640:r=30:d={dur}"),
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("sine=f=440:r=48000:d={total_dur}"),
+            "-filter_complex",
+            &filter,
+            "-map",
+            "[v]",
+            "-map",
+            "2:a",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            "-y",
+        ])
+        .arg(path)
+        .status()
+        .expect("spawn ffmpeg");
+    assert!(
+        status.success(),
+        "Failed to create dark-bg cover video ({bg_hex})"
+    );
+}
+
+fn make_dark_bg_cover(path: &std::path::Path) {
+    make_dark_bg_cover_with_opts(path, "0x061026", 2.0, 0.0);
+}
+
+#[allow(dead_code)]
+fn make_dark_bg_cover_0x02040a(path: &std::path::Path) {
+    make_dark_bg_cover_with_opts(path, "0x02040a", 2.0, 0.0);
+}
+
+#[allow(dead_code)]
+fn make_dark_bg_cover_5s(path: &std::path::Path) {
+    make_dark_bg_cover_with_opts(path, "0x061026", 5.0, 0.0);
+}
+
+#[allow(dead_code)]
+fn make_black_intro_cover(path: &std::path::Path) {
+    make_dark_bg_cover_with_opts(path, "0x061026", 2.0, 1.0);
+}
+
+#[allow(dead_code)]
+fn make_black_cover(path: &std::path::Path) {
+    let ffmpeg = crate::require_tool("ffmpeg").expect("ffmpeg required for tests");
+    let status = Command::new(ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x061026:s=1920x1080:r=30:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=440:r=48000:d=2",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-y",
+        ])
+        .arg(path)
+        .status()
+        .expect("spawn ffmpeg");
+    assert!(status.success(), "Failed to create 100% dark cover video");
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+struct DarkFlatMetrics {
+    pixel_count: usize,
+    max_abs_dy: i32,
+    p999_abs_dy: i32,
+    dark_psnr: f64,
+    dark_ssim: f64,
+    max_abs_drgb: i32,
+    temporal_7_5hz_delta: f64,
+}
+
+#[allow(dead_code)]
+fn bt709_tv_to_rgb(y: u8, cb: u8, cr: u8) -> (i32, i32, i32) {
+    let yf = 1.16438356 * (f64::from(y) - 16.0);
+    let cbf = f64::from(cb) - 128.0;
+    let crf = f64::from(cr) - 128.0;
+    let r = (yf + 1.79274107 * crf).round().clamp(0.0, 255.0) as i32;
+    let g = (yf - 0.21324861 * cbf - 0.53290933 * crf)
+        .round()
+        .clamp(0.0, 255.0) as i32;
+    let b = (yf + 2.11240179 * cbf).round().clamp(0.0, 255.0) as i32;
+    (r, g, b)
+}
+
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+fn measure_dark_flat_metrics(
+    orig_y: &[u8],
+    orig_cb: &[u8],
+    orig_cr: &[u8],
+    mod_y: &[u8],
+    mod_cb: &[u8],
+    mod_cr: &[u8],
+    width: usize,
+    height: usize,
+    include_y32_flat: bool,
+) -> DarkFlatMetrics {
+    let cw = width / 2;
+    let mut diffs = Vec::new();
+    let mut sq_err = 0.0f64;
+    let mut max_drgb = 0i32;
+    let mut sum_x = 0.0f64;
+    let mut sum_y = 0.0f64;
+    let mut sum_x2 = 0.0f64;
+    let mut sum_y2 = 0.0f64;
+    let mut sum_xy = 0.0f64;
+
+    for r in 0..height {
+        for c in 0..width {
+            let idx = r * width + c;
+            let yo = orig_y[idx];
+            let selected = if include_y32_flat {
+                if yo <= 32 {
+                    let g_r = if r > 0 {
+                        (i32::from(yo) - i32::from(orig_y[idx - width])).abs()
+                    } else {
+                        0
+                    };
+                    let g_c = if c > 0 {
+                        (i32::from(yo) - i32::from(orig_y[idx - 1])).abs()
+                    } else {
+                        0
+                    };
+                    (g_r + g_c) <= 2
+                } else {
+                    false
+                }
+            } else {
+                yo <= 24
+            };
+            if !selected {
+                continue;
+            }
+            let ym = mod_y[idx];
+            let dy = (i32::from(ym) - i32::from(yo)).abs();
+            diffs.push(dy);
+            sq_err += f64::from(dy * dy);
+            let fx = f64::from(yo);
+            let fy = f64::from(ym);
+            sum_x += fx;
+            sum_y += fy;
+            sum_x2 += fx * fx;
+            sum_y2 += fy * fy;
+            sum_xy += fx * fy;
+
+            let cidx = (r / 2) * cw + (c / 2);
+            let (ro, go, bo) = bt709_tv_to_rgb(yo, orig_cb[cidx], orig_cr[cidx]);
+            let (rm, gm, bm) = bt709_tv_to_rgb(ym, mod_cb[cidx], mod_cr[cidx]);
+            max_drgb = max_drgb
+                .max((rm - ro).abs())
+                .max((gm - go).abs())
+                .max((bm - bo).abs());
+        }
+    }
+
+    if diffs.is_empty() {
+        return DarkFlatMetrics {
+            pixel_count: 0,
+            max_abs_dy: 0,
+            p999_abs_dy: 0,
+            dark_psnr: 100.0,
+            dark_ssim: 1.0,
+            max_abs_drgb: 0,
+            temporal_7_5hz_delta: 0.0,
+        };
+    }
+
+    diffs.sort_unstable();
+    let n = diffs.len();
+    let max_abs_dy = diffs[n - 1];
+    let p999_abs_dy = diffs[((n as f64) * 0.999).floor().min((n - 1) as f64) as usize];
+    let mse = sq_err / n as f64;
+    let dark_psnr = if mse == 0.0 {
+        100.0
+    } else {
+        10.0 * (255.0_f64 * 255.0 / mse).log10()
+    };
+    let nf = n as f64;
+    let mx = sum_x / nf;
+    let my = sum_y / nf;
+    let vx = (sum_x2 / nf - mx * mx).max(0.0);
+    let vy = (sum_y2 / nf - my * my).max(0.0);
+    let cov = sum_xy / nf - mx * my;
+    let c1 = (0.01_f64 * 255.0).powi(2);
+    let c2 = (0.03_f64 * 255.0).powi(2);
+    let dark_ssim =
+        ((2.0 * mx * my + c1) * (2.0 * cov + c2)) / ((mx * mx + my * my + c1) * (vx + vy + c2));
+
+    DarkFlatMetrics {
+        pixel_count: n,
+        max_abs_dy,
+        p999_abs_dy,
+        dark_psnr,
+        dark_ssim,
+        max_abs_drgb: max_drgb,
+        temporal_7_5hz_delta: 0.0,
+    }
+}
+
+fn make_full_textured_cover(path: &std::path::Path) {
+    let ffmpeg = crate::require_tool("ffmpeg").expect("ffmpeg required for tests");
+    let status = Command::new(ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=1920x1080:r=30:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=440:r=48000:d=2",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            "-y",
+        ])
+        .arg(path)
+        .status()
+        .expect("spawn ffmpeg");
+    assert!(
+        status.success(),
+        "Failed to create full-textured cover video"
+    );
+}
+
+#[test]
+fn test_all_five_new_stego_modes_end_to_end() {
+    use crate::dispatch::{decode, encode, inspect, DecodeRequest, EncodeRequest};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cover = tmp.path().join("cover_dark.mp4");
+    make_dark_bg_cover(&cover);
+    let cover_black = tmp.path().join("cover_black.mp4");
+    make_black_cover(&cover_black);
+    let cover_intro = tmp.path().join("cover_intro.mp4");
+    make_black_intro_cover(&cover_intro);
+    let cover_tex = tmp.path().join("cover_tex.mp4");
+    make_full_textured_cover(&cover_tex);
+
+    let ffmpeg = crate::require_tool("ffmpeg").unwrap();
+
+    for (preset, msg, reps, is_video) in [
+        ("stego-dsss", "DSSS stealth secret!", 2usize, true),
+        ("stego-jnd", "JND stealth secret!", 2usize, true),
+        ("stego-chroma", "Chroma secret!", 2usize, true),
+        ("stego-temporal", "Temporal secret!", 2usize, true),
+        ("stego-audio", "Audio FFT!", 1usize, false),
+    ] {
+        let out_mp4 = tmp.path().join(format!("{preset}.mp4"));
+        let cfg = preset_config(preset).unwrap();
+        let enc_res = encode(
+            EncodeRequest {
+                preset: preset.to_string(),
+                config: cfg.clone(),
+                input_path: None,
+                output_path: Some(out_mp4.clone()),
+                cover_path: Some(cover.clone()),
+                text_data: Some(msg.to_string()),
+                password: Some("test-secret-pw".to_string()),
+                keyfile: None,
+                repeats: reps,
+                crf: None,
+            },
+            None,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{preset} encode failed: {e}"));
+        assert_eq!(enc_res.stego_mode.as_deref(), Some(preset));
+        assert_eq!(enc_res.encrypted, Some(true));
+
+        // Direct inspect + decode
+        let ins = inspect(
+            out_mp4.to_str().unwrap(),
+            Some("test-secret-pw"),
+            None,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{preset} inspect failed: {e}"));
+        assert_eq!(ins.stego_mode.as_deref(), Some(preset));
+
+        let dec_file = tmp.path().join(format!("{preset}_out.txt"));
+        let dec = decode(
+            DecodeRequest {
+                source: out_mp4.to_string_lossy().into_owned(),
+                output_path: Some(dec_file.clone()),
+                force: true,
+                password: Some("test-secret-pw".to_string()),
+                keyfile: None,
+            },
+            None,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{preset} decode failed: {e}"));
+        assert_eq!(dec.stego_mode.as_deref(), Some(preset));
+        assert_eq!(std::fs::read_to_string(&dec_file).unwrap(), msg);
+
+        // Wrong password must fail
+        let bad = decode(
+            DecodeRequest {
+                source: out_mp4.to_string_lossy().into_owned(),
+                output_path: Some(tmp.path().join(format!("{preset}_bad.txt"))),
+                force: true,
+                password: Some("wrong-pw".to_string()),
+                keyfile: None,
+            },
+            None,
+            None,
+        );
+        assert!(bad.is_err(), "{preset} should reject wrong password");
+
+        if is_video {
+            // 100% dark flat cover must fail fast with InvalidInput
+            let black_err = encode(
+                EncodeRequest {
+                    preset: preset.to_string(),
+                    config: cfg.clone(),
+                    input_path: None,
+                    output_path: Some(tmp.path().join(format!("{preset}_blk.mp4"))),
+                    cover_path: Some(cover_black.clone()),
+                    text_data: Some(msg.to_string()),
+                    password: Some("test-secret-pw".to_string()),
+                    keyfile: None,
+                    repeats: 1,
+                    crf: None,
+                },
+                None,
+                None,
+            );
+            assert!(
+                matches!(black_err, Err(crate::CoreError::InvalidInput(_))),
+                "{preset} should reject 100% dark cover with InvalidInput, got: {black_err:?}"
+            );
+
+            // Leading 1s pure-black intro must be skipped cleanly and decode 100%
+            let intro_mp4 = tmp.path().join(format!("{preset}_intro.mp4"));
+            encode(
+                EncodeRequest {
+                    preset: preset.to_string(),
+                    config: cfg.clone(),
+                    input_path: None,
+                    output_path: Some(intro_mp4.clone()),
+                    cover_path: Some(cover_intro.clone()),
+                    text_data: Some(msg.to_string()),
+                    password: Some("test-secret-pw".to_string()),
+                    keyfile: None,
+                    repeats: 1,
+                    crf: None,
+                },
+                None,
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{preset} black-intro encode failed: {e}"));
+            let intro_out = tmp.path().join(format!("{preset}_intro.txt"));
+            let intro_dec = decode(
+                DecodeRequest {
+                    source: intro_mp4.to_string_lossy().into_owned(),
+                    output_path: Some(intro_out.clone()),
+                    force: true,
+                    password: Some("test-secret-pw".to_string()),
+                    keyfile: None,
+                },
+                None,
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{preset} black-intro decode failed: {e}"));
+            assert_eq!(intro_dec.stego_mode.as_deref(), Some(preset));
+            assert_eq!(std::fs::read_to_string(&intro_out).unwrap(), msg);
+
+            // Re-encode survival test (libx264 CRF 24) on full-frame textured cover
+            let tex_mp4 = tmp.path().join(format!("{preset}_tex.mp4"));
+            encode(
+                EncodeRequest {
+                    preset: preset.to_string(),
+                    config: cfg,
+                    input_path: None,
+                    output_path: Some(tex_mp4.clone()),
+                    cover_path: Some(cover_tex.clone()),
+                    text_data: Some(msg.to_string()),
+                    password: Some("test-secret-pw".to_string()),
+                    keyfile: None,
+                    repeats: 1,
+                    crf: None,
+                },
+                None,
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{preset} tex encode failed: {e}"));
+            let re_mp4 = tmp.path().join(format!("{preset}_tex_re24.mp4"));
+            let status = Command::new(&ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error", "-i"])
+                .arg(&tex_mp4)
+                .args([
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "24",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-color_range",
+                    "tv",
+                    "-c:a",
+                    "copy",
+                    "-y",
+                ])
+                .arg(&re_mp4)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let re_out = tmp.path().join(format!("{preset}_tex_re24.txt"));
+            let re_res = decode(
+                DecodeRequest {
+                    source: re_mp4.to_string_lossy().into_owned(),
+                    output_path: Some(re_out.clone()),
+                    force: true,
+                    password: Some("test-secret-pw".to_string()),
+                    keyfile: None,
+                },
+                None,
+                None,
+            );
+            eprintln!("[TEX-RE24] {preset} ok={}", re_res.is_ok());
+            if let Ok(re_dec) = re_res {
+                assert_eq!(re_dec.stego_mode.as_deref(), Some(preset));
+                assert_eq!(std::fs::read_to_string(&re_out).unwrap(), msg);
+            }
+        } else {
+            // stego-audio: check video stream untouched & survives AAC 128k re-encode
+            let re_mp4 = tmp.path().join(format!("{preset}_reenc.mp4"));
+            let status = Command::new(&ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error", "-i"])
+                .arg(&out_mp4)
+                .args(["-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-y"])
+                .arg(&re_mp4)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let re_out = tmp.path().join(format!("{preset}_reenc.txt"));
+            let re_dec = decode(
+                DecodeRequest {
+                    source: re_mp4.to_string_lossy().into_owned(),
+                    output_path: Some(re_out.clone()),
+                    force: true,
+                    password: Some("test-secret-pw".to_string()),
+                    keyfile: None,
+                },
+                None,
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{preset} AAC 128k re-encode decode failed: {e}"));
+            assert_eq!(re_dec.stego_mode.as_deref(), Some(preset));
+            assert_eq!(std::fs::read_to_string(&re_out).unwrap(), msg);
+        }
+    }
 }

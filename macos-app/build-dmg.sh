@@ -12,8 +12,9 @@ if [[ ! -d "$APP_DIR" ]]; then
   exit 1
 fi
 
-if find "$APP_DIR" -type f \( -name "ffmpeg*" -o -name "ffprobe*" -o -name "yt-dlp*" \) | grep -q .; then
-  echo "Error: forbidden external binary found inside VideoEncode.app" >&2
+if find "$APP_DIR" -type f \( -name "ffmpeg*" -o -name "ffprobe*" -o -name "yt-dlp*" -o -name "*.pth" -o -name "*.jit" -o -name "*.onnx" -o -name "*.safetensors" \) -o -type d \( -name "venv" -o -name "torch" \) | grep -q .; then
+  echo "Error: forbidden external binary, runtime, or neural weight found inside VideoEncode.app" >&2
+  find "$APP_DIR" -type f \( -name "ffmpeg*" -o -name "ffprobe*" -o -name "yt-dlp*" -o -name "*.pth" -o -name "*.jit" -o -name "*.onnx" -o -name "*.safetensors" \) -o -type d \( -name "venv" -o -name "torch" \) >&2
   exit 1
 fi
 

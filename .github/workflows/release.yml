@@ -49,11 +49,12 @@ jobs:
           Copy-Item "assets\icons\videoencode.ico" (Join-Path $pkgDir "videoencode.ico")
           Copy-Item "README.md" (Join-Path $pkgDir "README.md")
 
-          $forbidden = Get-ChildItem -Recurse -File $pkgDir | Where-Object {
-            $_.Name -match '^(ffmpeg|ffprobe|yt-dlp)(\.exe)?$'
+          $forbidden = Get-ChildItem -Recurse $pkgDir | Where-Object {
+            (-not $_.PSIsContainer -and ($_.Name -match '^(ffmpeg|ffprobe|yt-dlp)(\.exe)?$' -or $_.Extension -match '^\.(pth|jit|onnx|safetensors)$')) -or
+            ($_.PSIsContainer -and $_.Name -match '^(venv|torch)$')
           }
           if ($forbidden) {
-            Write-Error "Forbidden external binary found inside staged archive: $($forbidden.FullName -join ', ')"
+            Write-Error "Forbidden external binary, runtime, or model weight found inside staged archive: $($forbidden.FullName -join ', ')"
             exit 1
           }
 
@@ -86,11 +87,12 @@ jobs:
             }
           }
 
-          $forbidden = Get-ChildItem -Recurse -File $extractDir | Where-Object {
-            $_.Name -match '^(ffmpeg|ffprobe|yt-dlp)(\.exe)?$'
+          $forbidden = Get-ChildItem -Recurse $extractDir | Where-Object {
+            (-not $_.PSIsContainer -and ($_.Name -match '^(ffmpeg|ffprobe|yt-dlp)(\.exe)?$' -or $_.Extension -match '^\.(pth|jit|onnx|safetensors)$')) -or
+            ($_.PSIsContainer -and $_.Name -match '^(venv|torch)$')
           }
           if ($forbidden) {
-            Write-Error "Forbidden external binary found in extracted archive: $($forbidden.FullName -join ', ')"
+            Write-Error "Forbidden external binary, runtime, or model weight found in extracted archive: $($forbidden.FullName -join ', ')"
             exit 1
           }
 
@@ -170,8 +172,8 @@ jobs:
           install -m 644 assets/icons/videoencode.svg "${pkg_dir}/share/icons/hicolor/scalable/apps/videoencode.svg"
           install -m 644 assets/icons/videoencode.png "${pkg_dir}/share/icons/hicolor/512x512/apps/videoencode.png"
 
-          if find "${pkg_dir}" -type f \( -name "ffmpeg*" -o -name "ffprobe*" -o -name "yt-dlp*" \) | grep -q .; then
-            echo "Error: forbidden external binary found inside staged Linux archive" >&2
+          if find "${pkg_dir}" \( -type f \( -name "ffmpeg*" -o -name "ffprobe*" -o -name "yt-dlp*" -o -name "*.pth" -o -name "*.jit" -o -name "*.onnx" -o -name "*.safetensors" \) -o -type d \( -name "venv" -o -name "torch" \) \) | grep -q .; then
+            echo "Error: forbidden external binary, runtime, or model weight found inside staged Linux archive" >&2
             find "${pkg_dir}" -type f
             exit 1
           fi
@@ -203,8 +205,8 @@ jobs:
             fi
           done
 
-          if find "${extract_dir}" -type f \( -name "ffmpeg*" -o -name "ffprobe*" -o -name "yt-dlp*" \) | grep -q .; then
-            echo "Error: forbidden external binary found in extracted Linux archive" >&2
+          if find "${extract_dir}" \( -type f \( -name "ffmpeg*" -o -name "ffprobe*" -o -name "yt-dlp*" -o -name "*.pth" -o -name "*.jit" -o -name "*.onnx" -o -name "*.safetensors" \) -o -type d \( -name "venv" -o -name "torch" \) \) | grep -q .; then
+            echo "Error: forbidden external binary, runtime, or model weight found in extracted Linux archive" >&2
             exit 1
           fi
 

@@ -227,33 +227,66 @@ pub fn crf_to_vt_quality(crf: u32) -> u32 {
     ((100.0 - (crf as f64) * 1.4).round() as i32).clamp(1, 100) as u32
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EncodeMediaPolicy {
+    pub disable_b_frames: bool,
+    pub gop_len: Option<u32>,
+    pub prefer_sw: bool,
+}
+
+pub fn bt709_color_args() -> &'static [&'static str] {
+    &[
+        "-pix_fmt",
+        "yuv420p",
+        "-color_range",
+        "tv",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+    ]
+}
+
+pub fn bt709_decode_color_args() -> &'static [&'static str] {
+    &["-color_range", "tv", "-colorspace", "bt709"]
+}
+
 pub fn build_video_encode_args(ffmpeg: &Path, requested_vcodec: &str, crf: u32) -> Vec<String> {
-    let disabled = hwaccel_disabled();
+    build_video_encode_args_with_policy(ffmpeg, requested_vcodec, crf, EncodeMediaPolicy::default())
+}
+
+pub fn build_video_encode_args_with_policy(
+    ffmpeg: &Path,
+    requested_vcodec: &str,
+    crf: u32,
+    policy: EncodeMediaPolicy,
+) -> Vec<String> {
+    let disabled = hwaccel_disabled() || policy.prefer_sw;
     let (has_h264_vt, has_hevc_vt) = if disabled {
         (false, false)
     } else {
         detect_videotoolbox_encoders(ffmpeg)
     };
 
-    if (requested_vcodec == "libx264" || requested_vcodec == "h264_videotoolbox")
+    let mut args = if (requested_vcodec == "libx264" || requested_vcodec == "h264_videotoolbox")
         && has_h264_vt
         && !disabled
     {
-        return vec![
+        vec![
             "-c:v".to_string(),
             "h264_videotoolbox".to_string(),
             "-q:v".to_string(),
             crf_to_vt_quality(crf).to_string(),
             "-allow_sw".to_string(),
             "1".to_string(),
-        ];
-    }
-
-    if (requested_vcodec == "hevc" || requested_vcodec == "hevc_videotoolbox")
+        ]
+    } else if (requested_vcodec == "hevc" || requested_vcodec == "hevc_videotoolbox")
         && has_hevc_vt
         && !disabled
     {
-        return vec![
+        vec![
             "-c:v".to_string(),
             "hevc_videotoolbox".to_string(),
             "-q:v".to_string(),
@@ -262,11 +295,9 @@ pub fn build_video_encode_args(ffmpeg: &Path, requested_vcodec: &str, crf: u32) 
             "hvc1".to_string(),
             "-allow_sw".to_string(),
             "1".to_string(),
-        ];
-    }
-
-    if requested_vcodec == "hevc" || requested_vcodec == "hevc_videotoolbox" {
-        return vec![
+        ]
+    } else if requested_vcodec == "hevc" || requested_vcodec == "hevc_videotoolbox" {
+        vec![
             "-c:v".to_string(),
             "libx265".to_string(),
             "-crf".to_string(),
@@ -275,22 +306,32 @@ pub fn build_video_encode_args(ffmpeg: &Path, requested_vcodec: &str, crf: u32) 
             "veryfast".to_string(),
             "-tag:v".to_string(),
             "hvc1".to_string(),
-        ];
-    }
-
-    let codec = if requested_vcodec == "h264_videotoolbox" {
-        "libx264"
+        ]
     } else {
-        requested_vcodec
+        let codec = if requested_vcodec == "h264_videotoolbox" {
+            "libx264"
+        } else {
+            requested_vcodec
+        };
+        vec![
+            "-c:v".to_string(),
+            codec.to_string(),
+            "-crf".to_string(),
+            crf.to_string(),
+            "-preset".to_string(),
+            "veryfast".to_string(),
+        ]
     };
-    vec![
-        "-c:v".to_string(),
-        codec.to_string(),
-        "-crf".to_string(),
-        crf.to_string(),
-        "-preset".to_string(),
-        "veryfast".to_string(),
-    ]
+
+    if policy.disable_b_frames {
+        args.push("-bf".to_string());
+        args.push("0".to_string());
+    }
+    if let Some(gop) = policy.gop_len {
+        args.push("-g".to_string());
+        args.push(gop.to_string());
+    }
+    args
 }
 
 pub fn build_hwaccel_decode_args(ffmpeg: &Path) -> Vec<String> {
