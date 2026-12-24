@@ -41,8 +41,8 @@ pub const AUDIO_PAYLOAD_CAP: usize = AUDIO_RS_DATA - AUDIO_HDR_SIZE; // 74 bytes
 pub const AUDIO_SYNC_BITS: usize = 16;
 pub const AUDIO_PKT_TOTAL_BITS: usize = AUDIO_SYNC_BITS + AUDIO_RS_CW_LEN * 8; // 1040 bits
 pub const AUDIO_FRAMES_PER_PKT: usize = AUDIO_PKT_TOTAL_BITS.div_ceil(AUDIO_BITS_PER_FRAME); // 174
-const AUDIO_ALPHA: f64 = 0.35;
-const AUDIO_MIN_BASE: f64 = 0.0008;
+const AUDIO_ALPHA: f64 = 0.45;
+const AUDIO_MIN_BASE: f64 = 0.20;
 const AUDIO_FADE_LEN: usize = 16;
 
 struct AudioPlan {
@@ -648,8 +648,8 @@ fn collect_audio_blob(
         *slot = ((plan.sync_word >> (AUDIO_SYNC_BITS - 1 - i)) & 1) as u8;
     }
 
-    // Try quarter-frame offsets to absorb AAC priming delay cleanly
-    for off in [0usize, 64, 128, 192] {
+    // Try eighth-frame offsets to absorb AAC priming delay cleanly
+    for off in [0usize, 32, 64, 96, 128, 160, 192, 224] {
         check_cancel(cancel)?;
         if mono_all.len() < off + AUDIO_FRAMES_PER_PKT * AUDIO_FFT_N {
             continue;

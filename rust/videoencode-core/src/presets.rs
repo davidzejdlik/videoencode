@@ -43,6 +43,12 @@ pub const SUPPORTED_VCODECS: &[&str] = &[
     "hevc",
     "h264_videotoolbox",
     "hevc_videotoolbox",
+    "h264_nvenc",
+    "hevc_nvenc",
+    "h264_amf",
+    "hevc_amf",
+    "h264_qsv",
+    "hevc_qsv",
 ];
 pub const SUPPORTED_MODES: &[&str] = &[
     "raw",
@@ -804,7 +810,7 @@ pub fn preset_config(name: &str) -> Result<EncodeConfig> {
             rs_nsym: 96,
             min_frames: 32,
             bits_per_block: 1,
-            qim_delta: 96,
+            qim_delta: 112,
             crf: 17,
             smooth: true,
         },

@@ -7,6 +7,7 @@ use eframe::egui::{
     TextEdit, Ui, Vec2,
 };
 use videoencode_core::models::{ModelsListReport, WeightStatus};
+use videoencode_core::updater::UpdateInfo;
 use videoencode_core::{
     capacity, keygen, preset_config, CancelToken, CapacityResult, CoreError, DecodeRequest,
     DecodeResult, EncodeRequest, EncodeResult, InspectResult, ProgressEvent, ToolsReport,
@@ -19,8 +20,9 @@ use crate::models::{
 };
 use crate::theme::{self, card_frame, kv_row, pill_badge, tinted_banner_frame, Palette};
 use crate::worker::{
-    spawn_decode, spawn_encode, spawn_inspect, spawn_model_download, spawn_model_list,
-    spawn_model_remove, spawn_model_verify, spawn_probe_tools, WorkerChannel, WorkerMessage,
+    spawn_check_updates, spawn_decode, spawn_encode, spawn_inspect, spawn_install_update,
+    spawn_model_download, spawn_model_list, spawn_model_remove, spawn_model_verify,
+    spawn_probe_tools, WorkerChannel, WorkerMessage,
 };
 
 const MAX_LOG_ENTRIES: usize = 500;
@@ -75,6 +77,18 @@ pub struct VideoEncodeApp {
     pub tools_report: ToolsReport,
     pub probing_tools: bool,
     pub worker: WorkerChannel,
+
+    pub update_info: Option<UpdateInfo>,
+    pub checking_updates: bool,
+    pub updating: bool,
+    pub update_cancel: Option<CancelToken>,
+    pub update_status_msg: Option<String>,
+    pub update_status_is_error: bool,
+    pub update_progress_pct: f32,
+    pub update_dismissed: bool,
+    pub update_auto_checked: bool,
+    pub update_manual_check: bool,
+    pub pending_close: bool,
 
     pub smoke_test: bool,
     pub smoke_frames_rendered: u32,
@@ -131,6 +145,17 @@ impl VideoEncodeApp {
             tools_report: tools,
             probing_tools: false,
             worker: WorkerChannel::default(),
+            update_info: None,
+            checking_updates: false,
+            updating: false,
+            update_cancel: None,
+            update_status_msg: None,
+            update_status_is_error: false,
+            update_progress_pct: 0.0,
+            update_dismissed: false,
+            update_auto_checked: false,
+            update_manual_check: false,
+            pending_close: false,
             smoke_test,
             smoke_frames_rendered: 0,
         };
@@ -631,6 +656,18 @@ impl VideoEncodeApp {
     pub fn handle_worker_message(&mut self, msg: WorkerMessage) {
         match msg {
             WorkerMessage::Progress(ev) => {
+                if self.updating && ev.phase == "updating" {
+                    if let Some(p) = ev.percent {
+                        self.update_progress_pct = (p as f32 / 100.0).clamp(0.0, 1.0);
+                    }
+                    self.update_status_is_error = false;
+                    self.update_status_msg = Some(if let Some(p) = ev.percent {
+                        format!("{} ({p:.0}%)", ev.message)
+                    } else {
+                        ev.message
+                    });
+                    return;
+                }
                 if self.model_busy && ev.phase == "downloading" {
                     if let Some(p) = ev.percent {
                         self.model_progress_pct = (p as f32 / 100.0).clamp(0.0, 1.0);
@@ -788,6 +825,64 @@ impl VideoEncodeApp {
                     }
                 }
             }
+            WorkerMessage::UpdateCheckDone(res) => {
+                self.checking_updates = false;
+                let was_manual = self.update_manual_check;
+                self.update_manual_check = false;
+                match res {
+                    Ok(info) => {
+                        if info.update_available {
+                            self.update_dismissed = false;
+                            self.update_status_is_error = false;
+                            self.update_status_msg = None;
+                            self.append_log(
+                                format!(
+                                    "Update available: {} (current v{})",
+                                    info.latest_version, info.current_version
+                                ),
+                                LogLevel::Info,
+                            );
+                        } else if was_manual {
+                            self.update_status_is_error = false;
+                            self.update_status_msg =
+                                Some(format!("You're up to date (v{}).", info.current_version));
+                            self.append_log(
+                                format!("App is up to date (v{}).", info.current_version),
+                                LogLevel::Info,
+                            );
+                        }
+                        self.update_info = Some(info);
+                    }
+                    Err(err) => {
+                        if was_manual {
+                            self.update_status_is_error = true;
+                            self.update_status_msg = Some(err.to_string());
+                            self.append_log(format!("Update check failed: {err}"), LogLevel::Error);
+                        }
+                    }
+                }
+            }
+            WorkerMessage::UpdateInstallDone(res) => {
+                self.updating = false;
+                self.update_cancel = None;
+                match res {
+                    Ok(done) => {
+                        self.update_progress_pct = 1.0;
+                        self.update_status_is_error = false;
+                        self.update_status_msg = Some(done.message.clone());
+                        self.append_log(done.message, LogLevel::Success);
+                        if done.relaunch_initiated {
+                            self.pending_close = true;
+                        }
+                    }
+                    Err(err) => {
+                        self.update_status_is_error = true;
+                        let msg = err.to_string();
+                        self.update_status_msg = Some(msg.clone());
+                        self.append_log(format!("Update failed: {msg}"), LogLevel::Error);
+                    }
+                }
+            }
         }
     }
 
@@ -885,6 +980,7 @@ impl VideoEncodeApp {
 
         ui.add_space(4.0);
         self.render_tool_status_row(ui, ctx, palette);
+        self.render_update_banner(ui, ctx, palette);
 
         if !self.tools_report.all_required_available() {
             ui.add_space(4.0);
@@ -939,8 +1035,12 @@ impl VideoEncodeApp {
             tool_pill(ui, "ffmpeg", self.tools_report.ffmpeg.available, false);
             tool_pill(ui, "ffprobe", self.tools_report.ffprobe.available, false);
             tool_pill(ui, "yt-dlp", self.tools_report.yt_dlp.available, true);
-            if self.tools_report.hw_encoder.is_some() {
-                pill_badge(ui, "⚡ VideoToolbox", palette.pill_bg, palette.green);
+            if let Some(hw) = self.tools_report.hw_encoder.as_deref() {
+                let label = format!(
+                    "⚡ {}",
+                    videoencode_core::tools::hw_encoder_display_name(hw)
+                );
+                pill_badge(ui, &label, palette.pill_bg, palette.green);
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -956,7 +1056,124 @@ impl VideoEncodeApp {
                     self.probing_tools = true;
                     spawn_probe_tools(self.worker.tx.clone(), ctx.clone());
                 }
+
+                let upd_label = if self.checking_updates {
+                    "Checking…"
+                } else {
+                    "Check Updates"
+                };
+                if ui
+                    .add_enabled(
+                        !self.checking_updates && !self.updating,
+                        egui::Button::new(upd_label).small(),
+                    )
+                    .clicked()
+                {
+                    self.checking_updates = true;
+                    self.update_manual_check = true;
+                    self.update_status_msg = None;
+                    spawn_check_updates(self.worker.tx.clone(), ctx.clone());
+                }
             });
+        });
+    }
+
+    fn render_update_banner(&mut self, ui: &mut Ui, ctx: &egui::Context, palette: &Palette) {
+        let show_available = self
+            .update_info
+            .as_ref()
+            .map(|i| i.update_available && !self.update_dismissed)
+            .unwrap_or(false);
+        let has_status = self.update_status_msg.is_some();
+        if !show_available && !self.updating && !has_status {
+            return;
+        }
+
+        ui.add_space(4.0);
+        let (bg, border, title_color) = if self.update_status_is_error {
+            (palette.err_bg, palette.red, palette.red)
+        } else if show_available || self.updating {
+            (palette.pill_bg, palette.accent, palette.accent)
+        } else {
+            (palette.pill_bg, palette.green, palette.green)
+        };
+
+        tinted_banner_frame(bg, border).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(info) = self
+                .update_info
+                .clone()
+                .filter(|i| i.update_available && (!self.update_dismissed || self.updating))
+            {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Update {} available (current v{})",
+                            info.latest_version, info.current_version
+                        ))
+                        .size(12.0)
+                        .strong()
+                        .color(title_color),
+                    );
+                    if self.updating {
+                        if ui.button("Cancel").clicked() {
+                            if let Some(cancel) = &self.update_cancel {
+                                cancel.cancel();
+                            }
+                        }
+                    } else {
+                        if ui
+                            .add_enabled(
+                                !self.is_working,
+                                egui::Button::new("Update & Restart").small(),
+                            )
+                            .clicked()
+                        {
+                            let cancel = CancelToken::new();
+                            self.updating = true;
+                            self.update_progress_pct = 0.0;
+                            self.update_status_is_error = false;
+                            self.update_status_msg =
+                                Some("Starting update download...".to_string());
+                            self.update_cancel = Some(cancel.clone());
+                            spawn_install_update(
+                                self.worker.tx.clone(),
+                                ctx.clone(),
+                                info.clone(),
+                                cancel,
+                            );
+                        }
+                        if !info.release_url.is_empty()
+                            && ui.add(egui::Button::new("Release Notes").small()).clicked()
+                        {
+                            ctx.open_url(egui::OpenUrl::new_tab(info.release_url));
+                        }
+                        if ui.add(egui::Button::new("Dismiss").small()).clicked() {
+                            self.update_dismissed = true;
+                            self.update_status_msg = None;
+                        }
+                    }
+                });
+                if self.updating {
+                    ui.add(egui::ProgressBar::new(self.update_progress_pct).show_percentage());
+                }
+            }
+            if let Some(msg) = self.update_status_msg.clone() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(msg)
+                            .size(11.5)
+                            .color(if self.update_status_is_error {
+                                palette.red
+                            } else {
+                                palette.muted
+                            }),
+                    );
+                    if !self.updating && !show_available && ui.small_button("Dismiss").clicked() {
+                        self.update_status_msg = None;
+                    }
+                });
+            }
         });
     }
 
@@ -2609,6 +2826,16 @@ impl VideoEncodeApp {
 impl eframe::App for VideoEncodeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        if self.pending_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if !self.smoke_test && !self.update_auto_checked {
+            self.update_auto_checked = true;
+            self.checking_updates = true;
+            self.update_manual_check = false;
+            spawn_check_updates(self.worker.tx.clone(), ctx.clone());
+        }
         self.handle_dropped_files(ctx);
 
         if self.is_working {

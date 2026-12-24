@@ -21,6 +21,7 @@ pub mod stego_sei;
 pub mod stego_stdm;
 pub mod stego_temporal;
 pub mod tools;
+pub mod updater;
 pub mod youtube_codec;
 pub mod youtube_dl;
 

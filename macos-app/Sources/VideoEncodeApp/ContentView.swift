@@ -10,6 +10,7 @@ enum StegoPayloadSource: String, CaseIterable, Identifiable {
 }
 
 struct ContentView: View {
+    @StateObject private var updater = AppUpdater()
     @State private var mode: AppMode = .encode
     @State private var selectedFile: URL?
     @State private var selectedFileSize: Int64?
@@ -98,6 +99,9 @@ struct ContentView: View {
         .task(id: preset) {
             await loadCapacity()
         }
+        .task {
+            await updater.checkForUpdates(manual: false)
+        }
         .onChange(of: mode) { _, newMode in
             errorMessage = nil
             encodeResult = nil
@@ -151,6 +155,15 @@ struct ContentView: View {
                         .background(.quaternary, in: Capsule())
                 }
                 Button {
+                    Task { await updater.checkForUpdates(manual: true) }
+                } label: {
+                    Label(updater.isChecking ? "Checking…" : "Updates", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.medium))
+                }
+                .controlSize(.small)
+                .disabled(updater.isChecking || updater.isInstalling)
+                .help("Check GitHub Releases for app updates (SHA-256 verified)")
+                Button {
                     showModelManagerSheet = true
                 } label: {
                     Label("Models", systemImage: "square.and.arrow.down")
@@ -168,6 +181,8 @@ struct ContentView: View {
                 .help("Learn how each encoding mode and safe recipient decoding work")
             }
 
+            updateBannerSection
+
             Picker("Mode", selection: $mode) {
                 ForEach(AppMode.allCases) { item in
                     Label(item.rawValue, systemImage: item.symbolName)
@@ -176,6 +191,84 @@ struct ContentView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+        }
+    }
+
+    @ViewBuilder
+    private var updateBannerSection: some View {
+        let showAvailable = (updater.updateInfo?.updateAvailable == true) && !updater.dismissed
+        if showAvailable || updater.isInstalling || updater.statusMessage != nil || updater.errorMessage != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                if let info = updater.updateInfo, info.updateAvailable && (!updater.dismissed || updater.isInstalling) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .foregroundStyle(.blue)
+                        Text("Update \(info.latestVersion) available (current v\(info.currentVersion))")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        if !updater.isInstalling {
+                            Button("Update & Restart") {
+                                Task { await updater.installUpdate() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(isWorking)
+                            if let releaseURL = info.releaseURL {
+                                Button("Release Notes") {
+                                    NSWorkspace.shared.open(releaseURL)
+                                }
+                                .controlSize(.small)
+                            }
+                            Button("Dismiss") {
+                                updater.dismissed = true
+                                updater.statusMessage = nil
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                    if updater.isInstalling {
+                        ProgressView(value: updater.progress)
+                            .progressViewStyle(.linear)
+                    }
+                }
+                if let msg = updater.statusMessage {
+                    HStack {
+                        Text(msg)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if !updater.isInstalling && !showAvailable {
+                            Button("Dismiss") { updater.statusMessage = nil }
+                                .font(.caption2)
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let err = updater.errorMessage {
+                    HStack {
+                        Text(err)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                        Spacer()
+                        if !updater.isInstalling {
+                            Button("Dismiss") { updater.errorMessage = nil }
+                                .font(.caption2)
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(updater.errorMessage != nil ? Color.red.opacity(0.10) : Color.accentColor.opacity(0.10))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(updater.errorMessage != nil ? Color.red.opacity(0.35) : Color.accentColor.opacity(0.35), lineWidth: 1)
+            )
         }
     }
 

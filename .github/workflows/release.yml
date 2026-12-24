@@ -1,8 +1,19 @@
-name: Release (Draft)
+name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag (e.g. v0.2.0). Leave empty to use Cargo.toml version."
+        required: false
+        default: ""
+      draft:
+        description: "Create as draft release"
+        type: boolean
+        default: true
   push:
+    tags:
+      - "v*"
     branches:
       - "feat/rust-desktop-app"
 
@@ -11,12 +22,58 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RELEASE_VERSION: v0.1.0
 
 jobs:
+  resolve-version:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      app_version: ${{ steps.ver.outputs.app_version }}
+      is_draft: ${{ steps.ver.outputs.is_draft }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version and draft mode
+        id: ver
+        shell: bash
+        run: |
+          cargo_ver="$(grep -m1 '^version[[:space:]]*=' rust/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+          if [[ -z "$cargo_ver" ]]; then
+            cargo_ver="0.1.0"
+          fi
+
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/v* ]]; then
+            rel_ver="${{ github.ref_name }}"
+            is_draft="false"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            input_ver="${{ inputs.version }}"
+            if [[ -n "$input_ver" ]]; then
+              rel_ver="$input_ver"
+            else
+              rel_ver="v${cargo_ver}"
+            fi
+            is_draft="${{ inputs.draft }}"
+          else
+            rel_ver="v${cargo_ver}-draft"
+            is_draft="true"
+          fi
+
+          app_ver="${rel_ver#v}"
+          app_ver="${app_ver%-draft}"
+
+          echo "version=${rel_ver}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${app_ver}" >> "$GITHUB_OUTPUT"
+          echo "is_draft=${is_draft}" >> "$GITHUB_OUTPUT"
+          echo "Resolved RELEASE_VERSION=${rel_ver}, APP_VERSION=${app_ver}, IS_DRAFT=${is_draft}"
+
   build-windows:
     name: Build & Smoke Test Windows (x86_64)
+    needs: [resolve-version]
     runs-on: windows-latest
+    env:
+      RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -120,7 +177,10 @@ jobs:
 
   build-linux:
     name: Build & Smoke Test Linux (x86_64)
+    needs: [resolve-version]
     runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -224,7 +284,11 @@ jobs:
 
   build-macos:
     name: Build & Smoke Test macOS (arm64 DMG)
+    needs: [resolve-version]
     runs-on: macos-latest
+    env:
+      RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+      APP_VERSION: ${{ needs.resolve-version.outputs.app_version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -263,9 +327,12 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Create or Update Draft GitHub Release
-    needs: [build-windows, build-linux, build-macos]
+    name: Create or Update GitHub Release
+    needs: [resolve-version, build-windows, build-linux, build-macos]
     runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+      IS_DRAFT: ${{ needs.resolve-version.outputs.is_draft }}
     steps:
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -273,44 +340,70 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Create or update draft release v0.1.0-draft
+      - name: Generate SHA256SUMS.txt and create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
+          (
+            cd artifacts
+            sha256sum \
+              videoencode-windows-x86_64.zip \
+              videoencode-linux-x86_64.tar.gz \
+              videoencode-macos-arm64.dmg \
+              > SHA256SUMS.txt
+          )
           ls -la artifacts
-          cat <<'EOF' > release-notes.md
-          ## VideoEncode v0.1.0 (Draft)
+          cat artifacts/SHA256SUMS.txt
 
-          Portable native Rust CLI (`videoencode`), Windows/Linux desktop GUI (`videoencode-gui`), and macOS SwiftUI app (`VideoEncode.app` bundling the native Rust CLI) builds.
+          if [[ "$IS_DRAFT" == "true" ]]; then
+            title="VideoEncode ${RELEASE_VERSION}"
+            draft_create_flag="--draft"
+            draft_edit_flag="--draft"
+            label_suffix=" (Draft)"
+          else
+            title="VideoEncode ${RELEASE_VERSION}"
+            draft_create_flag=""
+            draft_edit_flag="--draft=false"
+            label_suffix=""
+          fi
+
+          cat <<EOF > release-notes.md
+          ## VideoEncode ${RELEASE_VERSION}${label_suffix}
+
+          Portable native Rust CLI (\`videoencode\`), Windows/Linux desktop GUI (\`videoencode-gui\`), and macOS SwiftUI app (\`VideoEncode.app\` bundling the native Rust CLI) builds.
 
           ### Included Archives
-          - `videoencode-windows-x86_64.zip`: Windows x86_64 portable archive (`videoencode-gui.exe`, `videoencode.exe`, `videoencode.ico`, `README.md`)
-          - `videoencode-linux-x86_64.tar.gz`: Linux x86_64 portable archive (`videoencode-gui`, `videoencode`, `videoencode.desktop`, `README.md`, `share/applications/`, `share/icons/hicolor/`)
-          - `videoencode-macos-arm64.dmg`: macOS Apple Silicon disk image (`VideoEncode.app` with bundled native `videoencode` CLI, icon, ad-hoc signed, drag to `Applications`)
+          - \`videoencode-windows-x86_64.zip\`: Windows x86_64 portable archive (\`videoencode-gui.exe\`, \`videoencode.exe\`, \`videoencode.ico\`, \`README.md\`)
+          - \`videoencode-linux-x86_64.tar.gz\`: Linux x86_64 portable archive (\`videoencode-gui\`, \`videoencode\`, \`videoencode.desktop\`, \`README.md\`, \`share/applications/\`, \`share/icons/hicolor/\`)
+          - \`videoencode-macos-arm64.dmg\`: macOS Apple Silicon disk image (\`VideoEncode.app\` with bundled native \`videoencode\` CLI, icon, ad-hoc signed, drag to \`Applications\`)
+          - \`SHA256SUMS.txt\`: SHA-256 checksums verified by the in-app updater before installing any update
 
           ### External Requirements
-          `ffmpeg`, `ffprobe`, and optional `yt-dlp` are **not** bundled; please ensure `ffmpeg` and `ffprobe` (plus `yt-dlp` for YouTube URL decoding/inspection) are installed on your `PATH`.
+          \`ffmpeg\`, \`ffprobe\`, and optional \`yt-dlp\` are **not** bundled; please ensure \`ffmpeg\` and \`ffprobe\` (plus \`yt-dlp\` for YouTube URL decoding/inspection) are installed on your \`PATH\`.
           EOF
 
-          if gh release view v0.1.0-draft >/dev/null 2>&1; then
-            gh release edit v0.1.0-draft \
-              --draft \
+          if gh release view "${RELEASE_VERSION}" >/dev/null 2>&1; then
+            gh release edit "${RELEASE_VERSION}" \
+              ${draft_edit_flag} \
               --target "${{ github.sha }}" \
-              --title "VideoEncode v0.1.0 (Draft)" \
+              --title "${title}" \
               --notes-file release-notes.md
-            gh release upload v0.1.0-draft \
+            gh release upload "${RELEASE_VERSION}" \
               artifacts/videoencode-windows-x86_64.zip \
               artifacts/videoencode-linux-x86_64.tar.gz \
               artifacts/videoencode-macos-arm64.dmg \
+              artifacts/SHA256SUMS.txt \
               --clobber
           else
-            gh release create v0.1.0-draft \
+            # shellcheck disable=SC2086
+            gh release create "${RELEASE_VERSION}" \
               artifacts/videoencode-windows-x86_64.zip \
               artifacts/videoencode-linux-x86_64.tar.gz \
               artifacts/videoencode-macos-arm64.dmg \
-              --draft \
+              artifacts/SHA256SUMS.txt \
+              ${draft_create_flag} \
               --target "${{ github.sha }}" \
-              --title "VideoEncode v0.1.0 (Draft)" \
+              --title "${title}" \
               --notes-file release-notes.md
           fi
