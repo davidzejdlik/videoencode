@@ -7,6 +7,9 @@ use videoencode_core::models::{
     download_model, list_models, remove_model, verify_models, ModelDownloadResult,
     ModelRemoveResult, ModelsListReport, ModelsVerifyReport,
 };
+use videoencode_core::updater::{
+    check_for_updates, install_update_and_relaunch, UpdateInfo, UpdateInstallResult,
+};
 use videoencode_core::{
     decode, encode, inspect, probe_tools, CancelToken, CoreError, DecodeRequest, DecodeResult,
     EncodeRequest, EncodeResult, InspectResult, ProgressCb, ProgressEvent, ToolsReport,
@@ -23,6 +26,8 @@ pub enum WorkerMessage {
     ModelDownloadDone(std::result::Result<ModelDownloadResult, CoreError>),
     ModelRemoveDone(std::result::Result<ModelRemoveResult, CoreError>),
     ModelVerifyDone(std::result::Result<ModelsVerifyReport, CoreError>),
+    UpdateCheckDone(std::result::Result<UpdateInfo, CoreError>),
+    UpdateInstallDone(std::result::Result<UpdateInstallResult, CoreError>),
 }
 
 pub struct WorkerChannel {
@@ -147,6 +152,33 @@ pub fn spawn_model_verify(
     thread::spawn(move || {
         let res = verify_models(model_id.as_deref());
         let _ = tx.send(WorkerMessage::ModelVerifyDone(res));
+        ctx.request_repaint();
+    });
+}
+
+pub fn spawn_check_updates(tx: mpsc::Sender<WorkerMessage>, ctx: egui::Context) {
+    thread::spawn(move || {
+        let res = check_for_updates();
+        let _ = tx.send(WorkerMessage::UpdateCheckDone(res));
+        ctx.request_repaint();
+    });
+}
+
+pub fn spawn_install_update(
+    tx: mpsc::Sender<WorkerMessage>,
+    ctx: egui::Context,
+    info: UpdateInfo,
+    cancel: CancelToken,
+) {
+    thread::spawn(move || {
+        let tx_prog = tx.clone();
+        let ctx_prog = ctx.clone();
+        let cb: Arc<ProgressCb> = Arc::new(move |ev| {
+            let _ = tx_prog.send(WorkerMessage::Progress(ev));
+            ctx_prog.request_repaint();
+        });
+        let res = install_update_and_relaunch(&info, Some(&cancel), Some(cb.as_ref()));
+        let _ = tx.send(WorkerMessage::UpdateInstallDone(res));
         ctx.request_repaint();
     });
 }

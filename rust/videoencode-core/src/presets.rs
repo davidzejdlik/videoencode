@@ -43,6 +43,12 @@ pub const SUPPORTED_VCODECS: &[&str] = &[
     "hevc",
     "h264_videotoolbox",
     "hevc_videotoolbox",
+    "h264_nvenc",
+    "hevc_nvenc",
+    "h264_amf",
+    "hevc_amf",
+    "h264_qsv",
+    "hevc_qsv",
 ];
 pub const SUPPORTED_MODES: &[&str] = &[
     "raw",

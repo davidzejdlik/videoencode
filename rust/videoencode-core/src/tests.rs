@@ -23,8 +23,9 @@ use crate::stego_qim::{
 };
 use crate::stego_sei::{add_epb, build_sei_nalu, parse_sei_nalu_for_chunks, remove_epb};
 use crate::tools::{
-    build_hwaccel_decode_args, build_video_encode_args, configure_hidden, crf_to_vt_quality,
-    detect_videotoolbox_encoders, detect_videotoolbox_hwaccel, hwaccel_disabled, probe_tools,
+    build_hwaccel_decode_args, build_video_encode_args, build_video_encode_args_with_policy,
+    configure_hidden, crf_to_vt_quality, detect_hw_encoders, detect_hwaccel_decoder,
+    hw_encoder_display_name, hwaccel_disabled, probe_tools, EncodeMediaPolicy, HwBackend,
 };
 use crate::youtube_codec::{
     bytes_to_yuv420_frame, decode_frame_packet, encode_frame_packet, y_plane_to_bytes, YTProfile,
@@ -751,42 +752,14 @@ fn test_crf_to_vt_quality_mapping() {
 }
 
 #[test]
-fn test_hwaccel_encode_and_decode_args() {
-    let report = probe_tools();
-    let Some(ffmpeg) = report.ffmpeg.path.as_deref() else {
-        return;
-    };
-    let (has_h264_vt, has_hevc_vt) = detect_videotoolbox_encoders(ffmpeg);
-    let disabled = hwaccel_disabled();
-
-    let h264_args = build_video_encode_args(ffmpeg, "libx264", 18);
-    let h264_vt_args = build_video_encode_args(ffmpeg, "h264_videotoolbox", 17);
-    if has_h264_vt && !disabled {
-        assert_eq!(
-            h264_args,
-            vec!["-c:v", "h264_videotoolbox", "-q:v", "75", "-allow_sw", "1"]
-        );
-        assert_eq!(
-            h264_vt_args,
-            vec!["-c:v", "h264_videotoolbox", "-q:v", "76", "-allow_sw", "1"]
-        );
-        assert_eq!(report.hw_encoder.as_deref(), Some("h264_videotoolbox"));
-    } else {
-        assert_eq!(
-            h264_args,
-            vec!["-c:v", "libx264", "-crf", "18", "-preset", "veryfast"]
-        );
-        assert_eq!(
-            h264_vt_args,
-            vec!["-c:v", "libx264", "-crf", "17", "-preset", "veryfast"]
-        );
-        assert_eq!(report.hw_encoder, None);
-    }
-
-    let hevc_args = build_video_encode_args(ffmpeg, "hevc", 20);
-    let hevc_vt_args = build_video_encode_args(ffmpeg, "hevc_videotoolbox", 20);
-    if has_hevc_vt && !disabled {
-        let expected = vec![
+fn test_hw_backend_encode_args_and_labels() {
+    assert_eq!(
+        HwBackend::VideoToolbox.encode_args(false, 18),
+        vec!["-c:v", "h264_videotoolbox", "-q:v", "75", "-allow_sw", "1"]
+    );
+    assert_eq!(
+        HwBackend::VideoToolbox.encode_args(true, 20),
+        vec![
             "-c:v",
             "hevc_videotoolbox",
             "-q:v",
@@ -795,20 +768,186 @@ fn test_hwaccel_encode_and_decode_args() {
             "hvc1",
             "-allow_sw",
             "1",
-        ];
-        assert_eq!(hevc_args, expected);
-        assert_eq!(hevc_vt_args, expected);
+        ]
+    );
+    assert_eq!(
+        HwBackend::Nvenc.encode_args(false, 0),
+        vec![
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p4",
+            "-rc",
+            "vbr",
+            "-cq",
+            "1",
+            "-b:v",
+            "0"
+        ]
+    );
+    assert_eq!(
+        HwBackend::Nvenc.encode_args(true, 100),
+        vec![
+            "-c:v",
+            "hevc_nvenc",
+            "-preset",
+            "p4",
+            "-rc",
+            "vbr",
+            "-cq",
+            "51",
+            "-b:v",
+            "0",
+            "-tag:v",
+            "hvc1",
+        ]
+    );
+    assert_eq!(
+        HwBackend::Amf.encode_args(false, 18),
+        vec![
+            "-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "18", "-qp_p", "18",
+        ]
+    );
+    assert_eq!(
+        HwBackend::Amf.encode_args(true, 0),
+        vec![
+            "-c:v", "hevc_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "1", "-qp_p", "1",
+            "-tag:v", "hvc1",
+        ]
+    );
+    assert_eq!(
+        HwBackend::Qsv.encode_args(false, 100),
+        vec![
+            "-c:v",
+            "h264_qsv",
+            "-preset",
+            "veryfast",
+            "-global_quality",
+            "51"
+        ]
+    );
+    assert_eq!(
+        HwBackend::Qsv.encode_args(true, 20),
+        vec![
+            "-c:v",
+            "hevc_qsv",
+            "-preset",
+            "veryfast",
+            "-global_quality",
+            "20",
+            "-tag:v",
+            "hvc1",
+        ]
+    );
+
+    assert_eq!(hw_encoder_display_name("h264_videotoolbox"), "VideoToolbox");
+    assert_eq!(hw_encoder_display_name("hevc_videotoolbox"), "VideoToolbox");
+    assert_eq!(hw_encoder_display_name("h264_nvenc"), "NVENC");
+    assert_eq!(hw_encoder_display_name("hevc_nvenc"), "NVENC");
+    assert_eq!(hw_encoder_display_name("h264_amf"), "AMF");
+    assert_eq!(hw_encoder_display_name("hevc_amf"), "AMF");
+    assert_eq!(hw_encoder_display_name("h264_qsv"), "QuickSync");
+    assert_eq!(hw_encoder_display_name("hevc_qsv"), "QuickSync");
+    assert_eq!(hw_encoder_display_name("custom_enc"), "custom_enc");
+
+    assert_eq!(HwBackend::VideoToolbox.display_name(), "VideoToolbox");
+    assert_eq!(HwBackend::Nvenc.display_name(), "NVENC");
+    assert_eq!(HwBackend::Amf.display_name(), "AMF");
+    assert_eq!(HwBackend::Qsv.display_name(), "QuickSync");
+}
+
+#[test]
+fn test_hwaccel_encode_and_decode_args() {
+    let report = probe_tools();
+    let Some(ffmpeg) = report.ffmpeg.path.as_deref() else {
+        return;
+    };
+    let hw = detect_hw_encoders(ffmpeg);
+    let disabled = hwaccel_disabled();
+
+    let h264_args = build_video_encode_args(ffmpeg, "libx264", 18);
+    let h264_vt_args = build_video_encode_args(ffmpeg, "h264_videotoolbox", 17);
+    let h264_nvenc_args = build_video_encode_args(ffmpeg, "h264_nvenc", 18);
+    if !disabled {
+        if let Some(backend) = hw.h264 {
+            assert_eq!(h264_args, backend.encode_args(false, 18));
+            assert_eq!(h264_vt_args, backend.encode_args(false, 17));
+            assert_eq!(h264_nvenc_args, backend.encode_args(false, 18));
+            assert_eq!(report.hw_encoder.as_deref(), Some(backend.h264_encoder()));
+        } else {
+            assert_eq!(
+                h264_args,
+                vec!["-c:v", "libx264", "-crf", "18", "-preset", "veryfast"]
+            );
+            assert_eq!(
+                h264_vt_args,
+                vec!["-c:v", "libx264", "-crf", "17", "-preset", "veryfast"]
+            );
+            assert_eq!(
+                h264_nvenc_args,
+                vec!["-c:v", "libx264", "-crf", "18", "-preset", "veryfast"]
+            );
+            assert_eq!(
+                report.hw_encoder.as_deref(),
+                hw.hevc.map(|b| b.hevc_encoder())
+            );
+        }
     } else {
-        let expected = vec![
-            "-c:v", "libx265", "-crf", "20", "-preset", "veryfast", "-tag:v", "hvc1",
-        ];
-        assert_eq!(hevc_args, expected);
-        assert_eq!(hevc_vt_args, expected);
+        assert_eq!(
+            h264_args,
+            vec!["-c:v", "libx264", "-crf", "18", "-preset", "veryfast"]
+        );
+        assert_eq!(report.hw_encoder, None);
     }
 
+    let hevc_args = build_video_encode_args(ffmpeg, "hevc", 20);
+    let hevc_vt_args = build_video_encode_args(ffmpeg, "hevc_videotoolbox", 20);
+    let hevc_nvenc_args = build_video_encode_args(ffmpeg, "hevc_nvenc", 20);
+    let expected_hevc = if !disabled {
+        hw.hevc.map(|b| b.encode_args(true, 20)).unwrap_or_else(|| {
+            vec![
+                "-c:v", "libx265", "-crf", "20", "-preset", "veryfast", "-tag:v", "hvc1",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect()
+        })
+    } else {
+        vec![
+            "-c:v", "libx265", "-crf", "20", "-preset", "veryfast", "-tag:v", "hvc1",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    };
+    assert_eq!(hevc_args, expected_hevc);
+    assert_eq!(hevc_vt_args, expected_hevc);
+    assert_eq!(hevc_nvenc_args, expected_hevc);
+
+    let sw_policy = EncodeMediaPolicy {
+        disable_b_frames: true,
+        gop_len: Some(30),
+        prefer_sw: true,
+    };
+    assert_eq!(
+        build_video_encode_args_with_policy(ffmpeg, "libx264", 18, sw_policy),
+        vec!["-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-bf", "0", "-g", "30",]
+    );
+    assert_eq!(
+        build_video_encode_args_with_policy(ffmpeg, "hevc", 20, sw_policy),
+        vec![
+            "-c:v", "libx265", "-crf", "20", "-preset", "veryfast", "-tag:v", "hvc1", "-bf", "0",
+            "-g", "30",
+        ]
+    );
+
     let dec_args = build_hwaccel_decode_args(ffmpeg);
-    if detect_videotoolbox_hwaccel(ffmpeg) && !disabled {
-        assert_eq!(dec_args, vec!["-hwaccel", "videotoolbox"]);
+    if !disabled {
+        if let Some(decoder) = detect_hwaccel_decoder(ffmpeg) {
+            assert_eq!(dec_args, vec!["-hwaccel", decoder]);
+        } else {
+            assert!(dec_args.is_empty());
+        }
     } else {
         assert!(dec_args.is_empty());
     }
