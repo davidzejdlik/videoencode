@@ -10,11 +10,12 @@ on:
       draft:
         description: "Create as draft release"
         type: boolean
-        default: true
+        default: false
   push:
     tags:
       - "v*"
     branches:
+      - "main"
       - "feat/rust-desktop-app"
 
 permissions:
@@ -56,8 +57,8 @@ jobs:
             fi
             is_draft="${{ inputs.draft }}"
           else
-            rel_ver="v${cargo_ver}-draft"
-            is_draft="true"
+            rel_ver="v${cargo_ver}"
+            is_draft="false"
           fi
 
           app_ver="${rel_ver#v}"
@@ -363,8 +364,8 @@ jobs:
             label_suffix=" (Draft)"
           else
             title="VideoEncode ${RELEASE_VERSION}"
-            draft_create_flag=""
-            draft_edit_flag="--draft=false"
+            draft_create_flag="--latest"
+            draft_edit_flag="--draft=false --latest"
             label_suffix=""
           fi
 
@@ -384,6 +385,7 @@ jobs:
           EOF
 
           if gh release view "${RELEASE_VERSION}" >/dev/null 2>&1; then
+            # shellcheck disable=SC2086
             gh release edit "${RELEASE_VERSION}" \
               ${draft_edit_flag} \
               --target "${{ github.sha }}" \
