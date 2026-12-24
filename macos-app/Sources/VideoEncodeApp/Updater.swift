@@ -74,7 +74,7 @@ final class AppUpdater: ObservableObject {
     @Published var dismissed = false
 
     private var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
     }
 
     static func parseSemver(_ tag: String) -> (Int, Int, Int)? {

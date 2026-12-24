@@ -49,7 +49,7 @@ if [[ -z "$APP_VERSION" && -f "$REPO_ROOT/rust/Cargo.toml" ]]; then
   APP_VERSION="$(grep -m1 '^version[[:space:]]*=' "$REPO_ROOT/rust/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/' || true)"
 fi
 if [[ -z "$APP_VERSION" ]]; then
-  APP_VERSION="0.1.0"
+  APP_VERSION="1.0.0"
 fi
 
 cat > "$CONTENTS_DIR/Info.plist" <<EOF
