@@ -10,7 +10,7 @@ enum StegoPayloadSource: String, CaseIterable, Identifiable {
 }
 
 struct ContentView: View {
-    @AppStorage("videoencode.themeSelection") private var themeSelectionRaw: String = ThemeSelection.auto.rawValue
+    @State private var activeTheme: SeasonalTheme = SeasonalTheme.forDate()
 
     @StateObject private var updater = AppUpdater()
     @State private var mode: AppMode = .encode
@@ -58,14 +58,6 @@ struct ContentView: View {
     @State private var copiedSHA = false
     @State private var copiedLog = false
 
-    private var themeSelection: ThemeSelection {
-        ThemeSelection(rawValue: themeSelectionRaw) ?? .auto
-    }
-
-    private var activeTheme: SeasonalTheme {
-        themeSelection.resolvedTheme
-    }
-
     var body: some View {
         ZStack {
             SeasonalBackground(theme: activeTheme)
@@ -80,7 +72,12 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .tint(activeTheme.primary)
         .frame(minWidth: 900, minHeight: 620)
-        .animation(.easeInOut(duration: 0.35), value: activeTheme)
+        .onAppear {
+            activeTheme = SeasonalTheme.forDate()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            activeTheme = SeasonalTheme.forDate()
+        }
         .sheet(isPresented: $showHowItWorksSheet) {
             HowItWorksSheet(theme: activeTheme)
         }
@@ -136,11 +133,10 @@ struct ContentView: View {
     private var sidebarView: some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Image(systemName: activeTheme.symbolName)
                             .foregroundStyle(activeTheme.accent)
-                            .shadow(color: activeTheme.accent.opacity(0.8), radius: 6)
                         Text(activeTheme.editionTitle)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(activeTheme.accent)
@@ -154,63 +150,29 @@ struct ContentView: View {
 
             Section("Modes") {
                 ForEach(AppMode.allCases) { item in
+                    let isSelected = mode == item
                     Button {
                         mode = item
                     } label: {
-                        Label(item.rawValue, systemImage: item.symbolName)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(mode == item ? .primary : .secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 5)
-                            .padding(.horizontal, 8)
-                            .background(
-                                mode == item
-                                    ? activeTheme.primary.opacity(0.28)
-                                    : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(
-                                        mode == item ? activeTheme.primary.opacity(0.6) : Color.clear,
-                                        lineWidth: 1
-                                    )
-                            )
-                            .shadow(
-                                color: mode == item ? activeTheme.primary.opacity(0.45) : .clear,
-                                radius: 8
-                            )
+                        HStack(spacing: 8) {
+                            Image(systemName: item.symbolName)
+                                .foregroundStyle(isSelected ? activeTheme.primary : Color.white.opacity(0.68))
+                                .frame(width: 18)
+                            Text(item.rawValue)
+                                .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.76))
+                            Spacer()
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 10)
+                        .background(
+                            isSelected ? activeTheme.primary.opacity(0.22) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: UIMetrics.cornerRadius, style: .continuous)
+                        )
                     }
                     .buttonStyle(.plain)
                     .listRowBackground(Color.clear)
-                }
-            }
-
-            Section("Seasons & Holidays") {
-                themeRow(
-                    selection: .auto,
-                    title: "Auto (Calendar)",
-                    subtitle: "Now: \(SeasonalTheme.forDate().displayName)",
-                    symbol: "calendar",
-                    color: activeTheme.accent
-                )
-                ForEach(SeasonalTheme.seasons) { item in
-                    themeRow(
-                        selection: ThemeSelection(rawValue: item.rawValue) ?? .auto,
-                        title: item.displayName,
-                        subtitle: "Season",
-                        symbol: item.symbolName,
-                        color: item.primary
-                    )
-                }
-                ForEach(SeasonalTheme.holidays) { item in
-                    themeRow(
-                        selection: ThemeSelection(rawValue: item.rawValue) ?? .auto,
-                        title: item.displayName,
-                        subtitle: "Holiday",
-                        symbol: item.symbolName,
-                        color: item.primary
-                    )
                 }
             }
 
@@ -220,9 +182,10 @@ struct ContentView: View {
                 } label: {
                     Label("Neural Models", systemImage: "square.and.arrow.down")
                         .font(.subheadline)
+                        .foregroundStyle(Color.white.opacity(0.84))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 4)
-                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .padding(.horizontal, 10)
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(Color.clear)
@@ -233,9 +196,10 @@ struct ContentView: View {
                 } label: {
                     Label("How It Works", systemImage: "questionmark.circle")
                         .font(.subheadline)
+                        .foregroundStyle(Color.white.opacity(0.84))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 4)
-                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .padding(.horizontal, 10)
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(Color.clear)
@@ -247,17 +211,17 @@ struct ContentView: View {
                     HStack(spacing: 8) {
                         Label(updater.isChecking ? "Checking…" : "Check Updates", systemImage: "arrow.triangle.2.circlepath")
                             .font(.subheadline)
+                            .foregroundStyle(Color.white.opacity(0.84))
                         Spacer()
                         if updater.updateInfo?.updateAvailable == true && !updater.dismissed {
                             Circle()
                                 .fill(activeTheme.accent)
                                 .frame(width: 7, height: 7)
-                                .shadow(color: activeTheme.accent.opacity(0.9), radius: 5)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .padding(.horizontal, 10)
                 }
                 .buttonStyle(.plain)
                 .disabled(updater.isChecking || updater.isInstalling)
@@ -267,19 +231,18 @@ struct ContentView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
-        .background(.ultraThinMaterial)
+        .background(activeTheme.sidebarFill)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
-                Divider().opacity(0.3)
+                Divider().opacity(0.22)
                 HStack(spacing: 8) {
                     Circle()
                         .fill(statusDotColor)
                         .frame(width: 7, height: 7)
-                        .shadow(color: statusDotColor.opacity(0.85), radius: 4)
 
                     Text(statusBarText)
                         .font(.caption2)
-                        .foregroundStyle(errorMessage != nil && !isWorking ? .red : .secondary)
+                        .foregroundStyle(errorMessage != nil && !isWorking ? Color(red: 1.0, green: 0.45, blue: 0.45) : Color.white.opacity(0.75))
                         .lineLimit(1)
                         .truncationMode(.tail)
 
@@ -288,7 +251,7 @@ struct ContentView: View {
                     if isWorking || elapsedSeconds > 0 {
                         Text(Formatters.clock(elapsedSeconds))
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(Color.white.opacity(0.62))
                     }
 
                     Button {
@@ -302,6 +265,7 @@ struct ContentView: View {
                                 .monospacedDigit()
                         }
                         .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.76))
                     }
                     .buttonStyle(.borderless)
                     .help("Toggle Activity Log")
@@ -309,62 +273,9 @@ struct ContentView: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 10)
             }
-            .background(.ultraThinMaterial)
+            .background(activeTheme.sidebarFill)
         }
-        .navigationSplitViewColumnWidth(min: 235, ideal: 260, max: 310)
-    }
-
-    private func themeRow(
-        selection: ThemeSelection,
-        title: String,
-        subtitle: String,
-        symbol: String,
-        color: Color
-    ) -> some View {
-        let isSelected = themeSelection == selection
-        return Button {
-            themeSelectionRaw = selection.rawValue
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: symbol)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isSelected ? color : color.opacity(0.8))
-                    .shadow(color: isSelected ? color.opacity(0.8) : .clear, radius: 5)
-                    .frame(width: 18)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-
-                Circle()
-                    .fill(color)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: color.opacity(isSelected ? 0.95 : 0.45), radius: isSelected ? 6 : 3)
-            }
-            .padding(.vertical, 4)
-            .padding(.horizontal, 8)
-            .background(
-                isSelected ? color.opacity(0.16) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(
-                        isSelected ? color.opacity(0.45) : Color.clear,
-                        lineWidth: 1
-                    )
-            )
-        }
-        .buttonStyle(.plain)
-        .listRowBackground(Color.clear)
+        .navigationSplitViewColumnWidth(min: 235, ideal: 252, max: 300)
     }
 
     // MARK: - Detail Pane
@@ -406,18 +317,17 @@ struct ContentView: View {
             Image(systemName: mode.symbolName)
                 .font(.system(size: 24, weight: .semibold))
                 .foregroundStyle(activeTheme.accent)
-                .shadow(color: activeTheme.accent.opacity(0.65), radius: 8)
                 .frame(width: 50, height: 50)
-                .background(activeTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(activeTheme.accent.opacity(0.45), lineWidth: 1)
+                .background(
+                    activeTheme.accent.opacity(0.16),
+                    in: RoundedRectangle(cornerRadius: UIMetrics.cornerRadius, style: .continuous)
                 )
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text("VideoEncode")
                         .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
                     GlassBadge(
                         text: activeTheme.displayName,
                         color: activeTheme.primary,
@@ -426,7 +336,7 @@ struct ContentView: View {
                 }
                 Text("Lossless packer, YouTube-resilient encoder & video steganography")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.76))
             }
 
             Spacer()
@@ -438,7 +348,7 @@ struct ContentView: View {
                 )
             }
         }
-        .cardStyle(glowColor: activeTheme.accent)
+        .cardStyle(glowColor: activeTheme.accent, surfaceColor: activeTheme.surfaceFill)
     }
 
     @ViewBuilder
@@ -453,14 +363,13 @@ struct ContentView: View {
                             .foregroundStyle(activeTheme.accent)
                         Text("Update \(info.latestVersion) available (current v\(info.currentVersion))")
                             .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
                         Spacer()
                         if !updater.isInstalling {
                             Button("Update & Restart") {
                                 Task { await updater.installUpdate() }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(activeTheme.primary)
-                            .controlSize(.small)
+                            .buttonStyle(SeasonalPrimaryButtonStyle(fill: activeTheme.primary, foreground: activeTheme.onPrimary, compact: true))
                             .disabled(isWorking)
                             if let releaseURL = info.releaseURL {
                                 Button("Release Notes") {
@@ -484,13 +393,13 @@ struct ContentView: View {
                     HStack {
                         Text(msg)
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.75))
                         Spacer()
                         if !updater.isInstalling && !showAvailable {
                             Button("Dismiss") { updater.statusMessage = nil }
                                 .font(.caption2)
                                 .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.white.opacity(0.72))
                         }
                     }
                 }
@@ -498,18 +407,18 @@ struct ContentView: View {
                     HStack {
                         Text(err)
                             .font(.caption2)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Color(red: 1.0, green: 0.48, blue: 0.48))
                         Spacer()
                         if !updater.isInstalling {
                             Button("Dismiss") { updater.errorMessage = nil }
                                 .font(.caption2)
                                 .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.white.opacity(0.72))
                         }
                     }
                 }
             }
-            .cardStyle(padding: 12, cornerRadius: 12, glowColor: bannerColor)
+            .cardStyle(padding: 12, glowColor: bannerColor, surfaceColor: activeTheme.surfaceFill)
         }
     }
 
@@ -518,6 +427,7 @@ struct ContentView: View {
             HStack {
                 Text("Hidden Payload")
                     .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
                 Spacer()
                 Picker("Payload Source", selection: $payloadSource) {
                     ForEach(StegoPayloadSource.allCases) { src in
@@ -530,30 +440,30 @@ struct ContentView: View {
             }
 
             if payloadSource == .file {
-                dropZoneInner
+                dropZoneInner(standalone: false)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     TextEditor(text: $secretText)
                         .font(.body.monospaced())
+                        .foregroundStyle(.white)
                         .scrollContentBackground(.hidden)
                         .frame(minHeight: 82, maxHeight: 130)
-                        .padding(8)
-                        .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(activeTheme.primary.opacity(0.32), lineWidth: 1)
+                        .padding(10)
+                        .background(
+                            Color.black.opacity(0.26),
+                            in: RoundedRectangle(cornerRadius: UIMetrics.cornerRadius, style: .continuous)
                         )
                     let byteCount = secretText.utf8.count
                     Text("\(byteCount.formatted()) UTF-8 bytes • Auto-compressed before embedding")
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.68))
                 }
             }
 
-            Divider().opacity(0.3)
+            Divider().opacity(0.22)
             coverVideoRow
         }
-        .cardStyle(glowColor: activeTheme.primary)
+        .cardStyle(glowColor: activeTheme.primary, surfaceColor: activeTheme.surfaceFill)
     }
 
     private var coverVideoRow: some View {
@@ -568,22 +478,21 @@ struct ContentView: View {
                     if let cover = coverVideoURL {
                         let sizeLabel = coverVideoSize.map { " (\(Formatters.bytes($0)))" } ?? ""
                         Text("\(cover.lastPathComponent)\(sizeLabel)")
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(.white)
                     } else {
                         Text("Required — choose an existing .mp4 / .mov / .mkv video")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.68))
                     }
                 }
                 .font(.caption.monospaced())
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(Color.black.opacity(0.26), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    Color.black.opacity(0.24),
+                    in: RoundedRectangle(cornerRadius: UIMetrics.cornerRadius, style: .continuous)
                 )
 
                 Button("Choose…") {
@@ -597,7 +506,7 @@ struct ContentView: View {
                         coverVideoSize = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.68))
                     }
                     .buttonStyle(.borderless)
                 }
@@ -612,38 +521,45 @@ struct ContentView: View {
                     : "Audio is copied untouched; luma frames are lightly modified to survive re-encoding."
             )
             .font(.caption2)
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(Color.white.opacity(0.60))
         }
     }
 
     private var dropZoneCard: some View {
-        dropZoneInner
-            .cardStyle(glowColor: isDropTargeted ? activeTheme.glow : activeTheme.primary)
+        dropZoneInner(standalone: true)
+            .cardStyle(
+                padding: 18,
+                glowColor: isDropTargeted ? activeTheme.glow : activeTheme.primary,
+                surfaceColor: isDropTargeted ? activeTheme.primary.opacity(0.18) : activeTheme.surfaceFill,
+                borderOpacity: isDropTargeted ? 0.65 : 0.30,
+                borderWidth: isDropTargeted ? 1.5 : UIMetrics.cardStrokeWidth
+            )
     }
 
-    private var dropZoneInner: some View {
-        VStack(spacing: 10) {
+    @ViewBuilder
+    private func dropZoneInner(standalone: Bool) -> some View {
+        let body = VStack(spacing: 10) {
             Image(systemName: selectedFile == nil ? "doc.badge.plus" : (mode == .encode ? "doc.fill" : "film.fill"))
                 .font(.system(size: 30, weight: .light))
                 .foregroundStyle(isDropTargeted ? activeTheme.glow : activeTheme.primary)
-                .shadow(color: (isDropTargeted ? activeTheme.glow : activeTheme.primary).opacity(0.65), radius: 8)
 
             if let file = selectedFile {
                 VStack(spacing: 2) {
                     Text(file.lastPathComponent)
                         .font(.headline)
+                        .foregroundStyle(.white)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if let size = selectedFileSize {
                         Text("\(Formatters.bytes(size)) (\(size.formatted()) B)")
                             .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.75))
                     }
                 }
             } else {
                 Text(dropPrompt)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.78))
             }
 
             HStack(spacing: 8) {
@@ -662,29 +578,29 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 18)
-        .padding(.horizontal, 16)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isDropTargeted ? activeTheme.primary.opacity(0.14) : Color.black.opacity(0.22))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(
-                    isDropTargeted ? activeTheme.glow : activeTheme.primary.opacity(0.42),
-                    style: StrokeStyle(lineWidth: isDropTargeted ? 2 : 1, dash: [6, 4])
+        .padding(.vertical, standalone ? 10 : 16)
+        .padding(.horizontal, 14)
+
+        if standalone {
+            body
+                .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
+        } else {
+            body
+                .background(
+                    RoundedRectangle(cornerRadius: UIMetrics.cornerRadius, style: .continuous)
+                        .fill(isDropTargeted ? activeTheme.primary.opacity(0.16) : Color.black.opacity(0.24))
                 )
-        )
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
+                .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
+        }
     }
 
     private var youtubeAndDecryptionCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             youtubeURLSection
-            Divider().opacity(0.25)
+            Divider().opacity(0.22)
             decryptionSection
         }
-        .cardStyle(glowColor: activeTheme.glow)
+        .cardStyle(glowColor: activeTheme.glow, surfaceColor: activeTheme.surfaceFill)
     }
 
     private var encryptionSection: some View {
@@ -692,7 +608,7 @@ struct ContentView: View {
             HStack {
                 Label("Encryption (AES-256-GCM)", systemImage: hasSecret ? "lock.fill" : "lock.open")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(hasSecret ? activeTheme.primary : Color.primary)
+                    .foregroundStyle(hasSecret ? activeTheme.primary : Color.white)
                 Spacer()
                 Button("Generate Keyfile…") {
                     Task { await runKeygen() }
@@ -717,7 +633,7 @@ struct ContentView: View {
                         keyfileURL = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.68))
                     }
                     .buttonStyle(.borderless)
                     .help("Clear keyfile")
@@ -728,18 +644,17 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption2)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color(red: 1.0, green: 0.78, blue: 0.30))
                     Text("No password or keyfile set — payload will be hidden without encryption. Anyone with this tool can extract it.")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.84))
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+                .background(
+                    Color.orange.opacity(0.16),
+                    in: RoundedRectangle(cornerRadius: UIMetrics.cornerRadius, style: .continuous)
                 )
             } else {
                 Text(
@@ -748,14 +663,13 @@ struct ContentView: View {
                         : "Protected with scrypt + AES-256-GCM. Filename & SHA-256 stay encrypted. Share the passphrase separately from the video."
                 )
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.white.opacity(0.72))
             }
         }
         .padding(12)
-        .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder((hasSecret ? activeTheme.primary : Color.white).opacity(0.18), lineWidth: 1)
+        .background(
+            Color.black.opacity(0.20),
+            in: RoundedRectangle(cornerRadius: UIMetrics.cornerRadius, style: .continuous)
         )
     }
 
@@ -764,7 +678,7 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 Label("Stego Key", systemImage: hasSecret ? "key.fill" : "key")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(hasSecret ? activeTheme.accent : .secondary)
+                    .foregroundStyle(hasSecret ? activeTheme.accent : Color.white.opacity(0.75))
                     .frame(width: 78, alignment: .leading)
 
                 SecureField("Optional passphrase (encrypted stego videos only)", text: $passwordText)
@@ -782,14 +696,14 @@ struct ContentView: View {
                         keyfileURL = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.68))
                     }
                     .buttonStyle(.borderless)
                 }
             }
             Text("Only needed if the hidden payload was encrypted. Raw and YouTube videos leave this blank.")
                 .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Color.white.opacity(0.60))
         }
     }
 
@@ -805,7 +719,7 @@ struct ContentView: View {
                 inspectControls
             }
         }
-        .cardStyle(glowColor: activeTheme.accent)
+        .cardStyle(glowColor: activeTheme.accent, surfaceColor: activeTheme.surfaceFill)
     }
 
     private var encodeControls: some View {
@@ -878,10 +792,9 @@ struct ContentView: View {
                         }
                     }
                     .padding(10)
-                    .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                    .background(
+                        Color.black.opacity(0.22),
+                        in: RoundedRectangle(cornerRadius: UIMetrics.cornerRadius, style: .continuous)
                     )
                     .task(id: mid) {
                         if let rep = try? await CLIRunner.shared.modelsList() {
@@ -892,7 +805,7 @@ struct ContentView: View {
 
                 Text(preset.subtitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.75))
 
                 if let cap = capacityInfo, !preset.isStegoSEI {
                     Text(
@@ -901,29 +814,29 @@ struct ContentView: View {
                         "\(Formatters.rateBytesPerSec(cap.totalBytesPerSec))"
                     )
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Color.white.opacity(0.60))
                 }
 
                 DisclosureGroup("How this preset works", isExpanded: $showPresetExplanation) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(preset.howItWorks)
                             .font(.caption)
-                            .foregroundStyle(.primary.opacity(0.9))
+                            .foregroundStyle(Color.white.opacity(0.90))
                         HStack(spacing: 14) {
                             Label(preset.survivesReencode, systemImage: "arrow.triangle.2.circlepath")
                             Label(preset.bestFor, systemImage: "sparkles")
                         }
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.72))
                     }
                     .padding(.top, 4)
                 }
                 .font(.caption.weight(.medium))
+                .foregroundStyle(Color.white.opacity(0.90))
                 .padding(10)
-                .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
+                .background(
+                    Color.black.opacity(0.20),
+                    in: RoundedRectangle(cornerRadius: UIMetrics.cornerRadius, style: .continuous)
                 )
             }
 
@@ -939,7 +852,7 @@ struct ContentView: View {
                         Spacer()
                         Text("Extra copies protect against dropped/corrupt frames")
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(Color.white.opacity(0.60))
                     }
                 }
                 encryptionSection
@@ -957,10 +870,7 @@ struct ContentView: View {
                 Label(encodeButtonTitle, systemImage: preset.isStego ? "lock.doc.fill" : "play.fill")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(activeTheme.primary)
-            .shadow(color: canStartEncode && !isWorking ? activeTheme.primary.opacity(0.55) : .clear, radius: 12)
-            .controlSize(.large)
+            .buttonStyle(SeasonalPrimaryButtonStyle(fill: activeTheme.primary, foreground: activeTheme.onPrimary))
             .disabled(!canStartEncode || isWorking)
         }
     }
@@ -1023,10 +933,7 @@ struct ContentView: View {
                 )
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(activeTheme.primary)
-            .shadow(color: hasDecodeOrInspectSource && !isWorking ? activeTheme.primary.opacity(0.55) : .clear, radius: 12)
-            .controlSize(.large)
+            .buttonStyle(SeasonalPrimaryButtonStyle(fill: activeTheme.primary, foreground: activeTheme.onPrimary))
             .disabled(!hasDecodeOrInspectSource || isWorking)
         }
     }
@@ -1037,7 +944,7 @@ struct ContentView: View {
                  ? "Downloads stream temporarily to inspect embedded metadata without extracting."
                  : "Safely reads embedded metadata & verifies encryption without writing any files.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.white.opacity(0.75))
             Spacer()
             Button {
                 if let file = selectedFile {
@@ -1048,10 +955,7 @@ struct ContentView: View {
             } label: {
                 Label(hasValidYouTubeURL ? "Inspect URL" : "Refresh", systemImage: "magnifyingglass")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(activeTheme.primary)
-            .shadow(color: hasDecodeOrInspectSource && !isWorking ? activeTheme.primary.opacity(0.45) : .clear, radius: 8)
-            .controlSize(.small)
+            .buttonStyle(SeasonalPrimaryButtonStyle(fill: activeTheme.primary, foreground: activeTheme.onPrimary, compact: true))
             .disabled(!hasDecodeOrInspectSource || isWorking)
         }
     }
@@ -1060,20 +964,20 @@ struct ContentView: View {
         HStack(spacing: 8) {
             Text(label)
                 .font(.subheadline.weight(.medium))
+                .foregroundStyle(.white)
                 .frame(width: 52, alignment: .leading)
 
             Text(outputURL?.path ?? placeholder)
                 .font(.caption.monospaced())
-                .foregroundStyle(outputURL == nil ? .secondary : .primary)
+                .foregroundStyle(outputURL == nil ? Color.white.opacity(0.68) : Color.white)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(Color.black.opacity(0.26), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    Color.black.opacity(0.24),
+                    in: RoundedRectangle(cornerRadius: UIMetrics.cornerRadius, style: .continuous)
                 )
 
             Button("Choose…", action: action)
@@ -1088,14 +992,14 @@ struct ContentView: View {
         } else if let errorMessage {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color(red: 1.0, green: 0.45, blue: 0.45))
                 Text(errorMessage)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color(red: 1.0, green: 0.65, blue: 0.65))
                     .textSelection(.enabled)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle(padding: 14, cornerRadius: 12, glowColor: .red)
+            .cardStyle(padding: 14, glowColor: .red, surfaceColor: Color(red: 0.22, green: 0.08, blue: 0.09).opacity(0.82))
         } else {
             switch mode {
             case .encode:
@@ -1113,20 +1017,18 @@ struct ContentView: View {
             HStack {
                 Text(progressEvent?.message ?? statusMessage)
                     .font(.headline)
+                    .foregroundStyle(.white)
                 Spacer()
                 if let pct = progressEvent?.percent {
                     Text(String(format: "%.0f%%", pct))
                         .font(.title2.weight(.bold).monospacedDigit())
                         .foregroundStyle(activeTheme.glow)
-                        .shadow(color: activeTheme.glow.opacity(0.6), radius: 8)
                 }
                 Button("Cancel") {
                     appendLog("Cancel requested…", level: .info)
                     CLIRunner.shared.cancelCurrent()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(activeTheme.secondary)
-                .controlSize(.small)
+                .buttonStyle(SeasonalPrimaryButtonStyle(fill: activeTheme.secondary, foreground: activeTheme.onSecondary, compact: true))
             }
 
             if let pct = progressEvent?.percent {
@@ -1151,21 +1053,21 @@ struct ContentView: View {
                 Text("Elapsed \(Formatters.clock(elapsedSeconds))")
             }
             .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.white.opacity(0.75))
         }
-        .cardStyle(glowColor: activeTheme.glow)
+        .cardStyle(glowColor: activeTheme.glow, surfaceColor: activeTheme.surfaceFill)
     }
 
     private var logPanelSection: some View {
         VStack(spacing: 0) {
-            Divider().opacity(0.35)
+            Divider().opacity(0.24)
             HStack(spacing: 8) {
                 Label("Activity Log", systemImage: "terminal")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(activeTheme.accent)
                 Text("(\(logs.count))")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Color.white.opacity(0.60))
                 Spacer()
                 Button(copiedLog ? "Copied" : "Copy") {
                     let text = logs.map { "[\($0.timeString)] \($0.message)" }.joined(separator: "\n")
@@ -1189,7 +1091,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
-            .background(.ultraThinMaterial)
+            .background(activeTheme.sidebarFill)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -1197,13 +1099,13 @@ struct ContentView: View {
                         if logs.isEmpty {
                             Text("No activity yet. Drop a file or run an operation.")
                                 .font(.caption2.monospaced())
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(Color.white.opacity(0.60))
                                 .padding(.vertical, 4)
                         } else {
                             ForEach(logs) { entry in
                                 HStack(alignment: .top, spacing: 6) {
                                     Text(entry.timeString)
-                                        .foregroundStyle(.tertiary)
+                                        .foregroundStyle(Color.white.opacity(0.58))
                                     Text(entry.message)
                                         .foregroundStyle(logColor(entry.level))
                                         .textSelection(.enabled)
@@ -1228,7 +1130,7 @@ struct ContentView: View {
                 }
             }
         }
-        .background(.ultraThinMaterial)
+        .background(activeTheme.sidebarFill)
     }
 
     // MARK: - Result Cards
@@ -1368,16 +1270,17 @@ struct ContentView: View {
                 content()
             }
         }
-        .cardStyle(glowColor: activeTheme.primary)
+        .cardStyle(glowColor: activeTheme.primary, surfaceColor: activeTheme.surfaceFill)
     }
 
     private func kvRow(_ key: String, _ value: String, monospaced: Bool = false) -> some View {
         GridRow {
             Text(key)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.white.opacity(0.75))
             Text(value)
                 .font(monospaced ? .caption2.monospaced() : .caption)
+                .foregroundStyle(Color.white.opacity(0.94))
                 .textSelection(.enabled)
                 .lineLimit(3)
                 .truncationMode(.middle)
@@ -1447,10 +1350,10 @@ struct ContentView: View {
 
     private func logColor(_ level: LogEntry.Level) -> Color {
         switch level {
-        case .info: return .primary
-        case .progress: return .secondary
+        case .info: return Color.white.opacity(0.92)
+        case .progress: return Color.white.opacity(0.72)
         case .success: return activeTheme.primary
-        case .error: return .red
+        case .error: return Color(red: 1.0, green: 0.48, blue: 0.48)
         }
     }
 
@@ -1862,12 +1765,11 @@ private struct HowItWorksSheet: View {
                     }
                     Spacer()
                     Button("Done") { dismiss() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(theme.primary)
+                        .buttonStyle(SeasonalPrimaryButtonStyle(fill: theme.primary, foreground: theme.onPrimary, compact: true))
                         .keyboardShortcut(.defaultAction)
                 }
                 .padding(18)
-                .background(.ultraThinMaterial)
+                .background(theme.sidebarFill)
 
                 Divider().opacity(0.3)
 
@@ -1993,7 +1895,7 @@ private struct HowItWorksSheet: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .cardStyle(padding: 14, cornerRadius: 12, glowColor: theme.glow)
+        .cardStyle(padding: 14, glowColor: theme.glow, surfaceColor: theme.surfaceFill)
     }
 
     private func bullet(_ lead: String, _ body: String) -> some View {
@@ -2024,10 +1926,8 @@ private struct ModelManagerSheet: View {
                     Button("Refresh") { Task { await refresh() } }
                         .controlSize(.small)
                     Button("Done") { dismiss() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(theme.primary)
+                        .buttonStyle(SeasonalPrimaryButtonStyle(fill: theme.primary, foreground: theme.onPrimary, compact: true))
                         .keyboardShortcut(.defaultAction)
-                        .controlSize(.small)
                 }
 
                 if let rep = report {
@@ -2073,7 +1973,7 @@ private struct ModelManagerSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .cardStyle(padding: 12, cornerRadius: 12, glowColor: theme.glow)
+                    .cardStyle(padding: 12, glowColor: theme.glow, surfaceColor: theme.surfaceFill)
 
                     ScrollView {
                         VStack(spacing: 10) {
@@ -2100,13 +2000,11 @@ private struct ModelManagerSheet: View {
                                         Button("Download") {
                                             Task { await download(model.id) }
                                         }
-                                        .buttonStyle(.borderedProminent)
-                                        .tint(theme.primary)
+                                        .buttonStyle(SeasonalPrimaryButtonStyle(fill: theme.primary, foreground: theme.onPrimary, compact: true))
                                         .disabled(isDownloading)
-                                        .controlSize(.small)
                                     }
                                 }
-                                .cardStyle(padding: 12, cornerRadius: 12, glowColor: model.weightStatus == "cached_verified" ? theme.primary : theme.accent)
+                                .cardStyle(padding: 12, glowColor: model.weightStatus == "cached_verified" ? theme.primary : theme.accent, surfaceColor: theme.surfaceFill)
                             }
                         }
                     }
