@@ -10,6 +10,8 @@ enum StegoPayloadSource: String, CaseIterable, Identifiable {
 }
 
 struct ContentView: View {
+    @AppStorage("videoencode.themeSelection") private var themeSelectionRaw: String = ThemeSelection.auto.rawValue
+
     @StateObject private var updater = AppUpdater()
     @State private var mode: AppMode = .encode
     @State private var selectedFile: URL?
@@ -56,40 +58,35 @@ struct ContentView: View {
     @State private var copiedSHA = false
     @State private var copiedLog = false
 
+    private var themeSelection: ThemeSelection {
+        ThemeSelection(rawValue: themeSelectionRaw) ?? .auto
+    }
+
+    private var activeTheme: SeasonalTheme {
+        themeSelection.resolvedTheme
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    headerSection
-                    if mode == .encode && preset.isStego {
-                        stegoPayloadSection
-                    } else {
-                        dropZoneSection
-                    }
-                    if mode == .decode || mode == .inspect {
-                        youtubeURLSection
-                        decryptionSection
-                    }
-                    controlsSection
-                    statusSection
-                }
-                .padding(20)
-            }
+        ZStack {
+            SeasonalBackground(theme: activeTheme)
 
-            if showLog {
-                Divider()
-                logPanelSection
+            NavigationSplitView {
+                sidebarView
+            } detail: {
+                detailPane
+                    .background(Color.clear)
             }
-
-            Divider()
-            bottomStatusBar
         }
-        .frame(minWidth: 580, idealWidth: 620, minHeight: 680, idealHeight: 790)
+        .preferredColorScheme(.dark)
+        .tint(activeTheme.primary)
+        .frame(minWidth: 900, minHeight: 620)
+        .animation(.easeInOut(duration: 0.35), value: activeTheme)
         .sheet(isPresented: $showHowItWorksSheet) {
-            HowItWorksSheet()
+            HowItWorksSheet(theme: activeTheme)
         }
         .sheet(isPresented: $showModelManagerSheet) {
             ModelManagerSheet(
+                theme: activeTheme,
                 report: $modelsReport,
                 isDownloading: $isDownloadingModel,
                 statusText: $modelStatusText,
@@ -134,75 +131,326 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Sections
+    // MARK: - Sidebar
 
-    private var headerSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("VideoEncode")
-                        .font(.title2.weight(.semibold))
-                    Text("Lossless packer, YouTube-resilient encoder & video steganography")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+    private var sidebarView: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: activeTheme.symbolName)
+                            .foregroundStyle(activeTheme.accent)
+                            .shadow(color: activeTheme.accent.opacity(0.8), radius: 6)
+                        Text(activeTheme.editionTitle)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(activeTheme.accent)
+                        Spacer()
+                    }
+                    ThemeAccentStrip(theme: activeTheme)
                 }
-                Spacer()
-                if let cap = capacityInfo, mode == .encode {
-                    Text(preset.isStegoSEI ? "1–10+ MB/s" : Formatters.bps(cap.totalBps))
-                        .font(.caption.monospacedDigit().weight(.medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(.quaternary, in: Capsule())
+                .padding(.vertical, 4)
+                .listRowBackground(Color.clear)
+            }
+
+            Section("Modes") {
+                ForEach(AppMode.allCases) { item in
+                    Button {
+                        mode = item
+                    } label: {
+                        Label(item.rawValue, systemImage: item.symbolName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(mode == item ? .primary : .secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 5)
+                            .padding(.horizontal, 8)
+                            .background(
+                                mode == item
+                                    ? activeTheme.primary.opacity(0.28)
+                                    : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(
+                                        mode == item ? activeTheme.primary.opacity(0.6) : Color.clear,
+                                        lineWidth: 1
+                                    )
+                            )
+                            .shadow(
+                                color: mode == item ? activeTheme.primary.opacity(0.45) : .clear,
+                                radius: 8
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
                 }
-                Button {
-                    Task { await updater.checkForUpdates(manual: true) }
-                } label: {
-                    Label(updater.isChecking ? "Checking…" : "Updates", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.caption.weight(.medium))
+            }
+
+            Section("Seasons & Holidays") {
+                themeRow(
+                    selection: .auto,
+                    title: "Auto (Calendar)",
+                    subtitle: "Now: \(SeasonalTheme.forDate().displayName)",
+                    symbol: "calendar",
+                    color: activeTheme.accent
+                )
+                ForEach(SeasonalTheme.seasons) { item in
+                    themeRow(
+                        selection: ThemeSelection(rawValue: item.rawValue) ?? .auto,
+                        title: item.displayName,
+                        subtitle: "Season",
+                        symbol: item.symbolName,
+                        color: item.primary
+                    )
                 }
-                .controlSize(.small)
-                .disabled(updater.isChecking || updater.isInstalling)
-                .help("Check GitHub Releases for app updates (SHA-256 verified)")
+                ForEach(SeasonalTheme.holidays) { item in
+                    themeRow(
+                        selection: ThemeSelection(rawValue: item.rawValue) ?? .auto,
+                        title: item.displayName,
+                        subtitle: "Holiday",
+                        symbol: item.symbolName,
+                        color: item.primary
+                    )
+                }
+            }
+
+            Section("Utilities") {
                 Button {
                     showModelManagerSheet = true
                 } label: {
-                    Label("Models", systemImage: "square.and.arrow.down")
-                        .font(.caption.weight(.medium))
+                    Label("Neural Models", systemImage: "square.and.arrow.down")
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 8)
                 }
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
                 .help("Download or manage on-demand Tier 2 neural steganography models")
+
                 Button {
                     showHowItWorksSheet = true
                 } label: {
                     Label("How It Works", systemImage: "questionmark.circle")
-                        .font(.caption.weight(.medium))
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 8)
                 }
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
                 .help("Learn how each encoding mode and safe recipient decoding work")
-            }
 
-            updateBannerSection
-
-            Picker("Mode", selection: $mode) {
-                ForEach(AppMode.allCases) { item in
-                    Label(item.rawValue, systemImage: item.symbolName)
-                        .tag(item)
+                Button {
+                    Task { await updater.checkForUpdates(manual: true) }
+                } label: {
+                    HStack(spacing: 8) {
+                        Label(updater.isChecking ? "Checking…" : "Check Updates", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.subheadline)
+                        Spacer()
+                        if updater.updateInfo?.updateAvailable == true && !updater.dismissed {
+                            Circle()
+                                .fill(activeTheme.accent)
+                                .frame(width: 7, height: 7)
+                                .shadow(color: activeTheme.accent.opacity(0.9), radius: 5)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 8)
                 }
+                .buttonStyle(.plain)
+                .disabled(updater.isChecking || updater.isInstalling)
+                .listRowBackground(Color.clear)
+                .help("Check GitHub Releases for app updates (SHA-256 verified)")
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
         }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .background(.ultraThinMaterial)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 8) {
+                Divider().opacity(0.3)
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 7, height: 7)
+                        .shadow(color: statusDotColor.opacity(0.85), radius: 4)
+
+                    Text(statusBarText)
+                        .font(.caption2)
+                        .foregroundStyle(errorMessage != nil && !isWorking ? .red : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Spacer()
+
+                    if isWorking || elapsedSeconds > 0 {
+                        Text(Formatters.clock(elapsedSeconds))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            showLog.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "terminal")
+                            Text("\(logs.count)")
+                                .monospacedDigit()
+                        }
+                        .font(.caption2)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Toggle Activity Log")
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+            }
+            .background(.ultraThinMaterial)
+        }
+        .navigationSplitViewColumnWidth(min: 235, ideal: 260, max: 310)
+    }
+
+    private func themeRow(
+        selection: ThemeSelection,
+        title: String,
+        subtitle: String,
+        symbol: String,
+        color: Color
+    ) -> some View {
+        let isSelected = themeSelection == selection
+        return Button {
+            themeSelectionRaw = selection.rawValue
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isSelected ? color : color.opacity(0.8))
+                    .shadow(color: isSelected ? color.opacity(0.8) : .clear, radius: 5)
+                    .frame(width: 18)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Circle()
+                    .fill(color)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: color.opacity(isSelected ? 0.95 : 0.45), radius: isSelected ? 6 : 3)
+            }
+            .padding(.vertical, 4)
+            .padding(.horizontal, 8)
+            .background(
+                isSelected ? color.opacity(0.16) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? color.opacity(0.45) : Color.clear,
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Color.clear)
+    }
+
+    // MARK: - Detail Pane
+
+    private var detailPane: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    modeHeaderCard
+                    updateBannerSection
+
+                    if mode == .encode && preset.isStego {
+                        stegoPayloadSection
+                    } else {
+                        dropZoneCard
+                    }
+
+                    if mode == .decode || mode == .inspect {
+                        youtubeAndDecryptionCard
+                    }
+
+                    controlsCard
+                    statusSection
+                }
+                .padding(20)
+            }
+
+            if showLog {
+                logPanelSection
+            }
+        }
+        .navigationTitle("VideoEncode — \(mode.rawValue)")
+    }
+
+    // MARK: - Detail Cards
+
+    private var modeHeaderCard: some View {
+        HStack(spacing: 14) {
+            Image(systemName: mode.symbolName)
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(activeTheme.accent)
+                .shadow(color: activeTheme.accent.opacity(0.65), radius: 8)
+                .frame(width: 50, height: 50)
+                .background(activeTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(activeTheme.accent.opacity(0.45), lineWidth: 1)
+                )
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text("VideoEncode")
+                        .font(.title3.weight(.semibold))
+                    GlassBadge(
+                        text: activeTheme.displayName,
+                        color: activeTheme.primary,
+                        symbol: activeTheme.symbolName
+                    )
+                }
+                Text("Lossless packer, YouTube-resilient encoder & video steganography")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if let cap = capacityInfo, mode == .encode {
+                GlassBadge(
+                    text: preset.isStegoSEI ? "1–10+ MB/s" : Formatters.bps(cap.totalBps),
+                    color: activeTheme.glow
+                )
+            }
+        }
+        .cardStyle(glowColor: activeTheme.accent)
     }
 
     @ViewBuilder
     private var updateBannerSection: some View {
         let showAvailable = (updater.updateInfo?.updateAvailable == true) && !updater.dismissed
         if showAvailable || updater.isInstalling || updater.statusMessage != nil || updater.errorMessage != nil {
+            let bannerColor = updater.errorMessage != nil ? Color.red : activeTheme.accent
             VStack(alignment: .leading, spacing: 6) {
                 if let info = updater.updateInfo, info.updateAvailable && (!updater.dismissed || updater.isInstalling) {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.down.circle.fill")
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(activeTheme.accent)
                         Text("Update \(info.latestVersion) available (current v\(info.currentVersion))")
                             .font(.caption.weight(.semibold))
                         Spacer()
@@ -211,6 +459,7 @@ struct ContentView: View {
                                 Task { await updater.installUpdate() }
                             }
                             .buttonStyle(.borderedProminent)
+                            .tint(activeTheme.primary)
                             .controlSize(.small)
                             .disabled(isWorking)
                             if let releaseURL = info.releaseURL {
@@ -260,20 +509,12 @@ struct ContentView: View {
                     }
                 }
             }
-            .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(updater.errorMessage != nil ? Color.red.opacity(0.10) : Color.accentColor.opacity(0.10))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(updater.errorMessage != nil ? Color.red.opacity(0.35) : Color.accentColor.opacity(0.35), lineWidth: 1)
-            )
+            .cardStyle(padding: 12, cornerRadius: 12, glowColor: bannerColor)
         }
     }
 
     private var stegoPayloadSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Hidden Payload")
                     .font(.subheadline.weight(.medium))
@@ -289,17 +530,18 @@ struct ContentView: View {
             }
 
             if payloadSource == .file {
-                dropZoneSection
+                dropZoneInner
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     TextEditor(text: $secretText)
                         .font(.body.monospaced())
+                        .scrollContentBackground(.hidden)
                         .frame(minHeight: 82, maxHeight: 130)
-                        .padding(6)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .padding(8)
+                        .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color.secondary.opacity(0.3), lineWidth: 1)
+                                .strokeBorder(activeTheme.primary.opacity(0.32), lineWidth: 1)
                         )
                     let byteCount = secretText.utf8.count
                     Text("\(byteCount.formatted()) UTF-8 bytes • Auto-compressed before embedding")
@@ -308,8 +550,10 @@ struct ContentView: View {
                 }
             }
 
+            Divider().opacity(0.3)
             coverVideoRow
         }
+        .cardStyle(glowColor: activeTheme.primary)
     }
 
     private var coverVideoRow: some View {
@@ -317,7 +561,8 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 Label("Cover Video", systemImage: "film")
                     .font(.subheadline.weight(.medium))
-                    .frame(width: 102, alignment: .leading)
+                    .foregroundStyle(activeTheme.glow)
+                    .frame(width: 108, alignment: .leading)
 
                 Group {
                     if let cover = coverVideoURL {
@@ -334,8 +579,12 @@ struct ContentView: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(.vertical, 6)
+                .background(Color.black.opacity(0.26), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                )
 
                 Button("Choose…") {
                     chooseCoverVideo()
@@ -367,11 +616,17 @@ struct ContentView: View {
         }
     }
 
-    private var dropZoneSection: some View {
+    private var dropZoneCard: some View {
+        dropZoneInner
+            .cardStyle(glowColor: isDropTargeted ? activeTheme.glow : activeTheme.primary)
+    }
+
+    private var dropZoneInner: some View {
         VStack(spacing: 10) {
             Image(systemName: selectedFile == nil ? "doc.badge.plus" : (mode == .encode ? "doc.fill" : "film.fill"))
                 .font(.system(size: 30, weight: .light))
-                .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+                .foregroundStyle(isDropTargeted ? activeTheme.glow : activeTheme.primary)
+                .shadow(color: (isDropTargeted ? activeTheme.glow : activeTheme.primary).opacity(0.65), radius: 8)
 
             if let file = selectedFile {
                 VStack(spacing: 2) {
@@ -411,16 +666,25 @@ struct ContentView: View {
         .padding(.horizontal, 16)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.05))
+                .fill(isDropTargeted ? activeTheme.primary.opacity(0.14) : Color.black.opacity(0.22))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
-                    isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.35),
+                    isDropTargeted ? activeTheme.glow : activeTheme.primary.opacity(0.42),
                     style: StrokeStyle(lineWidth: isDropTargeted ? 2 : 1, dash: [6, 4])
                 )
         )
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
+    }
+
+    private var youtubeAndDecryptionCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            youtubeURLSection
+            Divider().opacity(0.25)
+            decryptionSection
+        }
+        .cardStyle(glowColor: activeTheme.glow)
     }
 
     private var encryptionSection: some View {
@@ -428,7 +692,7 @@ struct ContentView: View {
             HStack {
                 Label("Encryption (AES-256-GCM)", systemImage: hasSecret ? "lock.fill" : "lock.open")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(hasSecret ? Color.green : Color.primary)
+                    .foregroundStyle(hasSecret ? activeTheme.primary : Color.primary)
                 Spacer()
                 Button("Generate Keyfile…") {
                     Task { await runKeygen() }
@@ -472,7 +736,11 @@ struct ContentView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+                )
             } else {
                 Text(
                     keyfileURL != nil
@@ -484,7 +752,11 @@ struct ContentView: View {
             }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder((hasSecret ? activeTheme.primary : Color.white).opacity(0.18), lineWidth: 1)
+        )
     }
 
     private var decryptionSection: some View {
@@ -492,7 +764,7 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 Label("Stego Key", systemImage: hasSecret ? "key.fill" : "key")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(hasSecret ? activeTheme.accent : .secondary)
                     .frame(width: 78, alignment: .leading)
 
                 SecureField("Optional passphrase (encrypted stego videos only)", text: $passwordText)
@@ -522,15 +794,18 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private var controlsSection: some View {
-        switch mode {
-        case .encode:
-            encodeControls
-        case .decode:
-            decodeControls
-        case .inspect:
-            inspectControls
+    private var controlsCard: some View {
+        Group {
+            switch mode {
+            case .encode:
+                encodeControls
+            case .decode:
+                decodeControls
+            case .inspect:
+                inspectControls
+            }
         }
+        .cardStyle(glowColor: activeTheme.accent)
     }
 
     private var encodeControls: some View {
@@ -563,7 +838,7 @@ struct ContentView: View {
                         }
                     }
                     .labelsHidden()
-                    .frame(width: 280)
+                    .frame(width: 290)
                 }
 
                 if let mid = preset.modelId {
@@ -578,12 +853,14 @@ struct ContentView: View {
                                 default: return "Weights: Checking…"
                                 }
                             }()
+                            let wColor: Color = modelEntry?.weightStatus == "cached_verified" ? activeTheme.primary : activeTheme.accent
                             let rStatus: String = {
                                 guard let rt = modelsReport?.runtime else { return "Runtime: Checking…" }
                                 return rt.ready ? "Runtime: PyTorch \(rt.torchVersion ?? "?") (\(rt.device ?? "cpu"))" : "Runtime: Missing PyTorch"
                             }()
-                            Text(wStatus).font(.caption2.weight(.medium)).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: Capsule())
-                            Text(rStatus).font(.caption2.weight(.medium)).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: Capsule())
+                            let rColor: Color = (modelsReport?.runtime.ready == true) ? activeTheme.primary : activeTheme.secondary
+                            GlassBadge(text: wStatus, color: wColor)
+                            GlassBadge(text: rStatus, color: rColor)
                             Spacer()
                             Button("Manage Models…") {
                                 showModelManagerSheet = true
@@ -600,8 +877,12 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .padding(8)
-                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(10)
+                    .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                    )
                     .task(id: mid) {
                         if let rep = try? await CLIRunner.shared.modelsList() {
                             modelsReport = rep
@@ -639,7 +920,11 @@ struct ContentView: View {
                 }
                 .font(.caption.weight(.medium))
                 .padding(10)
-                .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
+                )
             }
 
             if preset.isStego {
@@ -669,10 +954,12 @@ struct ContentView: View {
             Button {
                 Task { await runEncode() }
             } label: {
-                Text(encodeButtonTitle)
+                Label(encodeButtonTitle, systemImage: preset.isStego ? "lock.doc.fill" : "play.fill")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .tint(activeTheme.primary)
+            .shadow(color: canStartEncode && !isWorking ? activeTheme.primary.opacity(0.55) : .clear, radius: 12)
             .controlSize(.large)
             .disabled(!canStartEncode || isWorking)
         }
@@ -682,7 +969,7 @@ struct ContentView: View {
         HStack(spacing: 8) {
             Image(systemName: "link")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(activeTheme.glow)
             TextField("Or paste YouTube URL (https://youtube.com/watch?v=…)", text: $youtubeURLText)
                 .textFieldStyle(.roundedBorder)
                 .font(.caption)
@@ -730,10 +1017,15 @@ struct ContentView: View {
             Button {
                 Task { await runDecode() }
             } label: {
-                Text(hasValidYouTubeURL ? "Download, Decode & Verify" : "Decode & Verify")
-                    .frame(maxWidth: .infinity)
+                Label(
+                    hasValidYouTubeURL ? "Download, Decode & Verify" : "Decode & Verify",
+                    systemImage: "arrow.down.circle.fill"
+                )
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .tint(activeTheme.primary)
+            .shadow(color: hasDecodeOrInspectSource && !isWorking ? activeTheme.primary.opacity(0.55) : .clear, radius: 12)
             .controlSize(.large)
             .disabled(!hasDecodeOrInspectSource || isWorking)
         }
@@ -747,13 +1039,18 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
-            Button(hasValidYouTubeURL ? "Inspect URL" : "Refresh") {
+            Button {
                 if let file = selectedFile {
                     Task { await runInspect(source: file.path, label: file.lastPathComponent) }
                 } else if hasValidYouTubeURL {
                     Task { await runInspect(source: trimmedURL, label: trimmedURL) }
                 }
+            } label: {
+                Label(hasValidYouTubeURL ? "Inspect URL" : "Refresh", systemImage: "magnifyingglass")
             }
+            .buttonStyle(.borderedProminent)
+            .tint(activeTheme.primary)
+            .shadow(color: hasDecodeOrInspectSource && !isWorking ? activeTheme.primary.opacity(0.45) : .clear, radius: 8)
             .controlSize(.small)
             .disabled(!hasDecodeOrInspectSource || isWorking)
         }
@@ -772,8 +1069,12 @@ struct ContentView: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(.vertical, 6)
+                .background(Color.black.opacity(0.26), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                )
 
             Button("Choose…", action: action)
                 .controlSize(.small)
@@ -794,8 +1095,7 @@ struct ContentView: View {
                     .textSelection(.enabled)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .cardStyle(padding: 14, cornerRadius: 12, glowColor: .red)
         } else {
             switch mode {
             case .encode:
@@ -809,20 +1109,23 @@ struct ContentView: View {
     }
 
     private var progressCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(progressEvent?.message ?? statusMessage)
-                    .font(.subheadline.weight(.medium))
+                    .font(.headline)
                 Spacer()
                 if let pct = progressEvent?.percent {
                     Text(String(format: "%.0f%%", pct))
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.title2.weight(.bold).monospacedDigit())
+                        .foregroundStyle(activeTheme.glow)
+                        .shadow(color: activeTheme.glow.opacity(0.6), radius: 8)
                 }
                 Button("Cancel") {
                     appendLog("Cancel requested…", level: .info)
                     CLIRunner.shared.cancelCurrent()
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(activeTheme.secondary)
                 .controlSize(.small)
             }
 
@@ -850,16 +1153,16 @@ struct ContentView: View {
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.secondary)
         }
-        .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .cardStyle(glowColor: activeTheme.glow)
     }
 
     private var logPanelSection: some View {
         VStack(spacing: 0) {
+            Divider().opacity(0.35)
             HStack(spacing: 8) {
                 Label("Activity Log", systemImage: "terminal")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(activeTheme.accent)
                 Text("(\(logs.count))")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.tertiary)
@@ -884,9 +1187,9 @@ struct ContentView: View {
                 .buttonStyle(.borderless)
                 .disabled(logs.isEmpty)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.vertical, 6)
-            .background(.quaternary.opacity(0.3))
+            .background(.ultraThinMaterial)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -911,11 +1214,11 @@ struct ContentView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 14)
                     .padding(.vertical, 6)
                 }
-                .frame(height: 115)
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.55))
+                .frame(height: 120)
+                .background(Color.black.opacity(0.28))
                 .onChange(of: logs.count) { _, _ in
                     if let lastID = logs.last?.id {
                         withAnimation(.easeOut(duration: 0.12)) {
@@ -925,45 +1228,7 @@ struct ContentView: View {
                 }
             }
         }
-    }
-
-    private var bottomStatusBar: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(statusDotColor)
-                .frame(width: 7, height: 7)
-
-            Text(statusBarText)
-                .font(.caption)
-                .foregroundStyle(errorMessage != nil && !isWorking ? .red : .secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer()
-
-            if isWorking || elapsedSeconds > 0 {
-                Text(Formatters.clock(elapsedSeconds))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    showLog.toggle()
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "terminal")
-                    Text("Log (\(logs.count))")
-                        .monospacedDigit()
-                }
-                .font(.caption2)
-            }
-            .buttonStyle(.borderless)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 28)
-        .background(.quaternary.opacity(0.35))
+        .background(.ultraThinMaterial)
     }
 
     // MARK: - Result Cards
@@ -972,7 +1237,12 @@ struct ContentView: View {
         resultCardContainer(
             title: res.stegoMode != nil ? "Hidden Inside Cover Video" : "Encoded Successfully",
             revealURL: URL(fileURLWithPath: res.outputPath),
-            sha256: res.sha256Hex
+            sha256: res.sha256Hex,
+            metrics: [
+                ("Output Size", Formatters.bytes(res.outputSize), "\(res.outputSize.formatted()) B", activeTheme.primary),
+                ("Bitrate", Formatters.bps(res.totalBps), "\(res.frames) frame(s)", activeTheme.glow),
+                ("Elapsed", Formatters.seconds(res.elapsedSec), Formatters.seconds(res.durationSec) + " media", activeTheme.accent)
+            ]
         ) {
             kvRow("Output File", URL(fileURLWithPath: res.outputPath).lastPathComponent)
             kvRow("Output Size", "\(Formatters.bytes(res.outputSize)) (\(res.outputSize.formatted()) B)")
@@ -997,7 +1267,12 @@ struct ContentView: View {
         resultCardContainer(
             title: res.encrypted == true ? "Decrypted & SHA-256 Verified" : "Decoded & SHA-256 Verified",
             revealURL: URL(fileURLWithPath: res.outputPath),
-            sha256: res.sha256Hex
+            sha256: res.sha256Hex,
+            metrics: [
+                ("Restored Size", Formatters.bytes(res.fileSize), "\(res.fileSize.formatted()) B", activeTheme.primary),
+                ("Frames Read", "\(res.framesRead)", res.stegoMode ?? "stream", activeTheme.glow),
+                ("Elapsed", Formatters.seconds(res.elapsedSec), "SHA-256 verified", activeTheme.accent)
+            ]
         ) {
             kvRow("Restored File", URL(fileURLWithPath: res.outputPath).lastPathComponent)
             kvRow("Size", "\(Formatters.bytes(res.fileSize)) (\(res.fileSize.formatted()) B)")
@@ -1026,7 +1301,12 @@ struct ContentView: View {
         resultCardContainer(
             title: res.stegoMode != nil ? "Stego Payload Verified (Nothing Written)" : "Container & Payload Header",
             revealURL: URL(fileURLWithPath: res.stream.videoPath),
-            sha256: res.header.sha256Hex
+            sha256: res.header.sha256Hex,
+            metrics: [
+                ("Payload Size", Formatters.bytes(res.header.fileSize), "\(res.header.fileSize.formatted()) B", activeTheme.primary),
+                ("Resolution", "\(res.stream.width)×\(res.stream.height)", "@ \(res.stream.fps) fps", activeTheme.glow),
+                ("Container", Formatters.bytes(res.stream.fileSizeBytes), res.stegoMode ?? "raw/sync", activeTheme.accent)
+            ]
         ) {
             kvRow("Original Name", res.header.filename)
             kvRow("Payload Size", "\(Formatters.bytes(res.header.fileSize)) (\(res.header.fileSize.formatted()) B)")
@@ -1051,13 +1331,14 @@ struct ContentView: View {
         title: String,
         revealURL: URL,
         sha256: String,
+        metrics: [(title: String, value: String, unit: String, color: Color)],
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label(title, systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.green)
+                    .font(.headline)
+                    .foregroundStyle(activeTheme.primary)
                 Spacer()
                 Button(copiedSHA ? "Copied" : "Copy SHA-256") {
                     NSPasteboard.general.clearContents()
@@ -1075,14 +1356,19 @@ struct ContentView: View {
                 .controlSize(.small)
             }
 
-            Divider()
+            HStack(spacing: 12) {
+                ForEach(Array(metrics.enumerated()), id: \.offset) { _, m in
+                    MetricTile(title: m.title, value: m.value, unit: m.unit, color: m.color)
+                }
+            }
+
+            Divider().opacity(0.3)
 
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
                 content()
             }
         }
-        .padding(14)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .cardStyle(glowColor: activeTheme.primary)
     }
 
     private func kvRow(_ key: String, _ value: String, monospaced: Bool = false) -> some View {
@@ -1137,9 +1423,9 @@ struct ContentView: View {
     }
 
     private var statusDotColor: Color {
-        if isWorking { return .blue }
+        if isWorking { return activeTheme.glow }
         if errorMessage != nil { return .red }
-        return .green
+        return activeTheme.primary
     }
 
     private var statusBarText: String {
@@ -1163,7 +1449,7 @@ struct ContentView: View {
         switch level {
         case .info: return .primary
         case .progress: return .secondary
-        case .success: return .green
+        case .success: return activeTheme.primary
         case .error: return .red
         }
     }
@@ -1559,122 +1845,131 @@ struct ContentView: View {
 
 private struct HowItWorksSheet: View {
     @Environment(\.dismiss) private var dismiss
+    let theme: SeasonalTheme
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("How VideoEncode Works")
-                        .font(.title3.weight(.semibold))
-                    Text("Choose the right mode and share hidden files safely")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-            .padding(18)
+        ZStack {
+            SeasonalBackground(theme: theme)
 
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    sectionCard(
-                        title: "1. Compare the Encoding Families",
-                        icon: "square.grid.2x2"
-                    ) {
-                        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                            GridRow {
-                                Text("Mode").bold()
-                                Text("Rate (1080p30)").bold()
-                                Text("Survives Re-encode?").bold()
-                                Text("Looks Normal?").bold()
-                            }
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-
-                            Divider()
-
-                            modeRow("Raw Lossless", "1–16 GB/s", "No (exact copy)", "No (noise)")
-                            modeRow("YouTube Synthetic", "16–420 KB/s", "Yes (even 360p)", "No (B/W grid)")
-                            modeRow("Stego SEI (Bitstream)", "1–10+ MB/s", "No (remux only)", "Yes (identical!)")
-                            modeRow("Stego Audio (FFT)", "~80 B/s", "Yes (AAC/audio)", "Yes (video 100% untouched!)")
-                            modeRow("Stego DSSS (Spread-Spec)", "~1.0 KB/s", "High (CRF ≤ 28)", "Near-invisible (±2 luma)")
-                            modeRow("Stego Temporal (GOP-4)", "~3.4 KB/s", "Medium (CRF ≤ 24)", "Very clean stills")
-                            modeRow("Stego JND (Adaptive)", "~8.9 KB/s", "Med–High (CRF ≤ 25)", "Flat/dark areas untouched!")
-                            modeRow("Stego Chroma (Cb/Cr)", "~13.6 KB/s", "Medium (CRF ≤ 24)", "Luma untouched (∞ dB)")
-                            modeRow("Stego QIM (Perceptual)", "33–291 KB/s", "Yes (CRF 20–28)", "Subtle–moderate")
-                        }
-                    }
-
-                    sectionCard(
-                        title: "2. Steganography Methods — Which should I pick?",
-                        icon: "eye.slash"
-                    ) {
-                        bullet(
-                            "Stego SEI (Zero Re-encode):",
-                            "Embeds encrypted data chunks inside standard H.264/HEVC metadata packets (SEI NALUs). Zero transcoding means instant speed, huge capacity, and 100% unchanged pixels. Best for AirDrop, USB, Drive, or direct downloads. Re-uploading to YouTube/WhatsApp strips it."
-                        )
-                        bullet(
-                            "Stego DSSS (Spatial + Temporal Spread-Spectrum):",
-                            "Spreads each bit across 192 balanced 2×2 chips in 3 shuffled 16×16 luma blocks held over 4 frames using Improved Spread Spectrum (±2 luma max). Near-invisible even on solid dark backgrounds and highly resilient to compression (~1.0 KB/s)."
-                        )
-                        bullet(
-                            "Stego JND (Content-Adaptive Texture Masking):",
-                            "Scores neighbor brightness contrast per 16×16 block and skips flat/dark areas completely (0 pixel change!). Only textured regions (fur, edges, detail) carry smooth sine QIM bits (~8.9 KB/s)."
-                        )
-                        bullet(
-                            "Stego Chroma (Cb/Cr Chrominance):",
-                            "Leaves the luma (Y) brightness plane 100% untouched and modulates only the U/V color channels with smooth 16×16 sine QIM, exploiting the eye's lower sensitivity to subtle color shifts (~13.6 KB/s)."
-                        )
-                        bullet(
-                            "Stego Temporal (Inter-Frame GOP-4):",
-                            "Encodes bits in subtle temporal differences across 4-frame groups ([f0+f1] − [f2+f3]) with a normalized 2D sine window, removing spatial blockiness from still frames and screenshots (~3.4 KB/s)."
-                        )
-                        bullet(
-                            "Stego Audio (FFT Frequency Pairs):",
-                            "Copies the video stream untouched (-c:v copy) and hides shortened RS(128,96) packets in audio FFT frequency-pair magnitudes (1.5–10.5 kHz) with a 16-bit sync word (~80 B/s). Requires a non-silent audio track."
-                        )
-                        bullet(
-                            "Stego Stealth (Smooth QIM 16×16, 2b/blk):",
-                            "Uses a zero-seam 2D sine window (Δ=12, RS 159) with circular-mean multi-frame combining across the whole frame (~32.7 KB/s)."
-                        )
-                        bullet(
-                            "Stego High / Balanced / Robust (Walsh-Hadamard QIM):",
-                            "Higher-capacity uniform luma QIM modes (34–291 KB/s) for denser files when slight texture noise on flat backgrounds is acceptable (survive CRF 22–28)."
-                        )
-                        Text("Tip: All stego modes automatically try zlib/lzma compression first, often multiplying effective capacity 2×–10× for text and documents.")
-                            .font(.caption2)
+            VStack(spacing: 0) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("How VideoEncode Works")
+                            .font(.title3.weight(.semibold))
+                        Text("Choose the right mode and share hidden files safely")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-
-                    sectionCard(
-                        title: "3. How the Recipient Safely Decodes Hidden Data",
-                        icon: "shield.checkered"
-                    ) {
-                        bullet(
-                            "Step 1 — Share the key separately:",
-                            "Send the video over any normal channel and send the passphrase (or generated 256-bit keyfile) over a separate secure app (e.g. Signal or in person)."
-                        )
-                        bullet(
-                            "Step 2 — AES-256-GCM authentication:",
-                            "With a passphrase or keyfile, both the payload AND its filename/SHA-256 are encrypted. In QIM modes, the key also scrambles where bits live in each frame. A wrong key or tampered video fails immediately before anything is saved."
-                        )
-                        bullet(
-                            "Step 3 — Inspect before extracting:",
-                            "Switch to Inspect mode, enter the key, and drop the video. VideoEncode shows the hidden filename, size, compression, and SHA-256 without writing any file to disk."
-                        )
-                        bullet(
-                            "Step 4 — Safe atomic writes:",
-                            "When decoding, directory traversal names like '../evil' are stripped automatically, and the output file is only committed after Reed-Solomon, AES-GCM, and SHA-256 all pass."
-                        )
-                    }
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(theme.primary)
+                        .keyboardShortcut(.defaultAction)
                 }
                 .padding(18)
+                .background(.ultraThinMaterial)
+
+                Divider().opacity(0.3)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        sectionCard(
+                            title: "1. Compare the Encoding Families",
+                            icon: "square.grid.2x2"
+                        ) {
+                            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                                GridRow {
+                                    Text("Mode").bold()
+                                    Text("Rate (1080p30)").bold()
+                                    Text("Survives Re-encode?").bold()
+                                    Text("Looks Normal?").bold()
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+
+                                Divider().opacity(0.3)
+
+                                modeRow("Raw Lossless", "1–16 GB/s", "No (exact copy)", "No (noise)")
+                                modeRow("YouTube Synthetic", "16–420 KB/s", "Yes (even 360p)", "No (B/W grid)")
+                                modeRow("Stego SEI (Bitstream)", "1–10+ MB/s", "No (remux only)", "Yes (identical!)")
+                                modeRow("Stego Audio (FFT)", "~80 B/s", "Yes (AAC/audio)", "Yes (video 100% untouched!)")
+                                modeRow("Stego DSSS (Spread-Spec)", "~1.0 KB/s", "High (CRF ≤ 28)", "Near-invisible (±2 luma)")
+                                modeRow("Stego Temporal (GOP-4)", "~3.4 KB/s", "Medium (CRF ≤ 24)", "Very clean stills")
+                                modeRow("Stego JND (Adaptive)", "~8.9 KB/s", "Med–High (CRF ≤ 25)", "Flat/dark areas untouched!")
+                                modeRow("Stego Chroma (Cb/Cr)", "~13.6 KB/s", "Medium (CRF ≤ 24)", "Luma untouched (∞ dB)")
+                                modeRow("Stego QIM (Perceptual)", "33–291 KB/s", "Yes (CRF 20–28)", "Subtle–moderate")
+                            }
+                        }
+
+                        sectionCard(
+                            title: "2. Steganography Methods — Which should I pick?",
+                            icon: "eye.slash"
+                        ) {
+                            bullet(
+                                "Stego SEI (Zero Re-encode):",
+                                "Embeds encrypted data chunks inside standard H.264/HEVC metadata packets (SEI NALUs). Zero transcoding means instant speed, huge capacity, and 100% unchanged pixels. Best for AirDrop, USB, Drive, or direct downloads. Re-uploading to YouTube/WhatsApp strips it."
+                            )
+                            bullet(
+                                "Stego DSSS (Spatial + Temporal Spread-Spectrum):",
+                                "Spreads each bit across 192 balanced 2×2 chips in 3 shuffled 16×16 luma blocks held over 4 frames using Improved Spread Spectrum (±2 luma max). Near-invisible even on solid dark backgrounds and highly resilient to compression (~1.0 KB/s)."
+                            )
+                            bullet(
+                                "Stego JND (Content-Adaptive Texture Masking):",
+                                "Scores neighbor brightness contrast per 16×16 block and skips flat/dark areas completely (0 pixel change!). Only textured regions (fur, edges, detail) carry smooth sine QIM bits (~8.9 KB/s)."
+                            )
+                            bullet(
+                                "Stego Chroma (Cb/Cr Chrominance):",
+                                "Leaves the luma (Y) brightness plane 100% untouched and modulates only the U/V color channels with smooth 16×16 sine QIM, exploiting the eye's lower sensitivity to subtle color shifts (~13.6 KB/s)."
+                            )
+                            bullet(
+                                "Stego Temporal (Inter-Frame GOP-4):",
+                                "Encodes bits in subtle temporal differences across 4-frame groups ([f0+f1] − [f2+f3]) with a normalized 2D sine window, removing spatial blockiness from still frames and screenshots (~3.4 KB/s)."
+                            )
+                            bullet(
+                                "Stego Audio (FFT Frequency Pairs):",
+                                "Copies the video stream untouched (-c:v copy) and hides shortened RS(128,96) packets in audio FFT frequency-pair magnitudes (1.5–10.5 kHz) with a 16-bit sync word (~80 B/s). Requires a non-silent audio track."
+                            )
+                            bullet(
+                                "Stego Stealth (Smooth QIM 16×16, 2b/blk):",
+                                "Uses a zero-seam 2D sine window (Δ=12, RS 159) with circular-mean multi-frame combining across the whole frame (~32.7 KB/s)."
+                            )
+                            bullet(
+                                "Stego High / Balanced / Robust (Walsh-Hadamard QIM):",
+                                "Higher-capacity uniform luma QIM modes (34–291 KB/s) for denser files when slight texture noise on flat backgrounds is acceptable (survive CRF 22–28)."
+                            )
+                            Text("Tip: All stego modes automatically try zlib/lzma compression first, often multiplying effective capacity 2×–10× for text and documents.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        sectionCard(
+                            title: "3. How the Recipient Safely Decodes Hidden Data",
+                            icon: "shield.checkered"
+                        ) {
+                            bullet(
+                                "Step 1 — Share the key separately:",
+                                "Send the video over any normal channel and send the passphrase (or generated 256-bit keyfile) over a separate secure app (e.g. Signal or in person)."
+                            )
+                            bullet(
+                                "Step 2 — AES-256-GCM authentication:",
+                                "With a passphrase or keyfile, both the payload AND its filename/SHA-256 are encrypted. In QIM modes, the key also scrambles where bits live in each frame. A wrong key or tampered video fails immediately before anything is saved."
+                            )
+                            bullet(
+                                "Step 3 — Inspect before extracting:",
+                                "Switch to Inspect mode, enter the key, and drop the video. VideoEncode shows the hidden filename, size, compression, and SHA-256 without writing any file to disk."
+                            )
+                            bullet(
+                                "Step 4 — Safe atomic writes:",
+                                "When decoding, directory traversal names like '../evil' are stripped automatically, and the output file is only committed after Reed-Solomon, AES-GCM, and SHA-256 all pass."
+                            )
+                        }
+                    }
+                    .padding(18)
+                }
             }
         }
-        .frame(width: 600, height: 580)
+        .preferredColorScheme(.dark)
+        .frame(width: 620, height: 600)
     }
 
     private func modeRow(_ name: String, _ rate: String, _ reenc: String, _ looks: String) -> some View {
@@ -1694,11 +1989,11 @@ private struct HowItWorksSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(title, systemImage: icon)
                 .font(.subheadline.weight(.semibold))
+                .foregroundStyle(theme.accent)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .cardStyle(padding: 14, cornerRadius: 12, glowColor: theme.glow)
     }
 
     private func bullet(_ lead: String, _ body: String) -> some View {
@@ -1711,77 +2006,120 @@ private struct HowItWorksSheet: View {
 
 private struct ModelManagerSheet: View {
     @Environment(\.dismiss) private var dismiss
+    let theme: SeasonalTheme
     @Binding var report: ModelsListReportDTO?
     @Binding var isDownloading: Bool
     @Binding var statusText: String
     @Binding var downloadPercent: Double
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Neural Model Manager").font(.title3.weight(.semibold))
-                Spacer()
-                Button("Refresh") { Task { await refresh() } }.controlSize(.small)
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).controlSize(.small)
-            }
-            if let rep = report {
+        ZStack {
+            SeasonalBackground(theme: theme)
+
+            VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("Cache: \(rep.cacheDir)").font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                    Text("Neural Model Manager")
+                        .font(.title3.weight(.semibold))
                     Spacer()
-                    Button("Reveal in Finder") {
-                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: rep.cacheDir)
-                    }.controlSize(.mini)
+                    Button("Refresh") { Task { await refresh() } }
+                        .controlSize(.small)
+                    Button("Done") { dismiss() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(theme.primary)
+                        .keyboardShortcut(.defaultAction)
+                        .controlSize(.small)
                 }
-                if rep.runtime.ready {
-                    Text("Runtime Ready: PyTorch \(rep.runtime.torchVersion ?? "?") (\(rep.runtime.device ?? "cpu"))")
-                        .font(.caption).foregroundStyle(.green)
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("PyTorch runtime missing — install in managed venv:").font(.caption.weight(.medium))
-                        Text(rep.runtime.setupCommand).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                }
-                if isDownloading {
-                    HStack {
-                        ProgressView(value: downloadPercent, total: 100.0)
-                        Button("Cancel") { CLIRunner.shared.cancelModelDownload() }.controlSize(.small)
-                    }
-                }
-                if !statusText.isEmpty {
-                    Text(statusText).font(.caption).foregroundStyle(.secondary)
-                }
-                Divider()
-                ForEach(rep.models) { model in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(model.displayName) (\(model.license))").font(.subheadline.weight(.medium))
-                            Text("\(model.format) • \(Formatters.bytes(model.sizeBytes)) • \(model.weightStatus)")
-                                .font(.caption2).foregroundStyle(.secondary)
+
+                if let rep = report {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Cache: \(rep.cacheDir)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("Reveal in Finder") {
+                                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: rep.cacheDir)
+                            }
+                            .controlSize(.mini)
                         }
-                        Spacer()
-                        if model.weightStatus == "cached_verified" {
-                            Button("Remove") {
-                                Task {
-                                    try? await CLIRunner.shared.modelsRemove(id: model.id)
-                                    await refresh()
-                                }
-                            }.disabled(isDownloading).controlSize(.small)
+                        if rep.runtime.ready {
+                            GlassBadge(
+                                text: "Runtime Ready: PyTorch \(rep.runtime.torchVersion ?? "?") (\(rep.runtime.device ?? "cpu"))",
+                                color: theme.primary,
+                                symbol: "checkmark.circle.fill"
+                            )
                         } else {
-                            Button("Download") {
-                                Task { await download(model.id) }
-                            }.disabled(isDownloading).controlSize(.small)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("PyTorch runtime missing — install in managed venv:")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(theme.accent)
+                                Text(rep.runtime.setupCommand)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        if isDownloading {
+                            HStack {
+                                ProgressView(value: downloadPercent, total: 100.0)
+                                Button("Cancel") { CLIRunner.shared.cancelModelDownload() }
+                                    .controlSize(.small)
+                            }
+                        }
+                        if !statusText.isEmpty {
+                            Text(statusText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(10)
-                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                    .cardStyle(padding: 12, cornerRadius: 12, glowColor: theme.glow)
+
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            ForEach(rep.models) { model in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("\(model.displayName) (\(model.license))")
+                                            .font(.subheadline.weight(.medium))
+                                        Text("\(model.format) • \(Formatters.bytes(model.sizeBytes)) • \(model.weightStatus)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if model.weightStatus == "cached_verified" {
+                                        Button("Remove") {
+                                            Task {
+                                                try? await CLIRunner.shared.modelsRemove(id: model.id)
+                                                await refresh()
+                                            }
+                                        }
+                                        .disabled(isDownloading)
+                                        .controlSize(.small)
+                                    } else {
+                                        Button("Download") {
+                                            Task { await download(model.id) }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(theme.primary)
+                                        .disabled(isDownloading)
+                                        .controlSize(.small)
+                                    }
+                                }
+                                .cardStyle(padding: 12, cornerRadius: 12, glowColor: model.weightStatus == "cached_verified" ? theme.primary : theme.accent)
+                            }
+                        }
+                    }
+                } else {
+                    ProgressView("Loading model registry…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 }
-            } else {
-                ProgressView("Loading model registry…").frame(maxWidth: .infinity, alignment: .center)
+                Spacer(minLength: 0)
             }
-            Spacer()
+            .padding(20)
         }
-        .padding(20)
-        .frame(width: 560, height: 400)
+        .preferredColorScheme(.dark)
+        .frame(width: 580, height: 440)
         .task { await refresh() }
     }
 

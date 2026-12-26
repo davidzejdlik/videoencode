@@ -20,7 +20,7 @@ struct VideoEncodeApp: App {
         WindowGroup("VideoEncode") {
             ContentView()
         }
-        .windowResizability(.contentMinSize)
-        .defaultSize(width: 560, height: 720)
+        .windowStyle(.automatic)
+        .defaultSize(width: 980, height: 740)
     }
 }
