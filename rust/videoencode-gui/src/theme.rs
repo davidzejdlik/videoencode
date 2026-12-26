@@ -418,7 +418,13 @@ pub fn apply_theme(ctx: &egui::Context, theme: SeasonalTheme) {
     ctx.set_style(style);
 }
 
-fn draw_bokeh_orb(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32, peak_alpha: f32) {
+fn draw_bokeh_orb(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    color: Color32,
+    peak_alpha: f32,
+) {
     const LAYERS: usize = 8;
     for i in (0..LAYERS).rev() {
         let frac = (i + 1) as f32 / LAYERS as f32;
@@ -434,7 +440,12 @@ fn rotated_polygon(center: Pos2, angle: f32, local_pts: &[(f32, f32)]) -> Vec<Po
     let (sin_a, cos_a) = angle.sin_cos();
     local_pts
         .iter()
-        .map(|&(lx, ly)| Pos2::new(center.x + lx * cos_a - ly * sin_a, center.y + lx * sin_a + ly * cos_a))
+        .map(|&(lx, ly)| {
+            Pos2::new(
+                center.x + lx * cos_a - ly * sin_a,
+                center.y + lx * sin_a + ly * cos_a,
+            )
+        })
         .collect()
 }
 
@@ -496,7 +507,7 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
         let seed = (i * 97 + 13) as f64;
         let x_ratio = ((seed * 0.618_033_988_7).fract()) as f32;
         let speed = (18 + (i % 7) * 5) as f32;
-        let size = (2.0 + (i % 4) as f32 * 1.1) as f32;
+        let size = 2.0 + (i % 4) as f32 * 1.1;
         let drift = (8 + (i % 5) * 4) as f32;
         let phase = i as f32 * 0.7;
         let opacity = 0.22 + (i % 5) as f32 * 0.08;
@@ -522,9 +533,22 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                 let pts = rotated_polygon(
                     Pos2::new(x, y),
                     angle,
-                    &[(0.0, -ry), (rx * 0.72, -ry * 0.55), (rx, 0.0), (rx * 0.72, ry * 0.55), (0.0, ry), (-rx * 0.72, ry * 0.55), (-rx, 0.0), (-rx * 0.72, -ry * 0.55)],
+                    &[
+                        (0.0, -ry),
+                        (rx * 0.72, -ry * 0.55),
+                        (rx, 0.0),
+                        (rx * 0.72, ry * 0.55),
+                        (0.0, ry),
+                        (-rx * 0.72, ry * 0.55),
+                        (-rx, 0.0),
+                        (-rx * 0.72, -ry * 0.55),
+                    ],
                 );
-                painter.add(Shape::convex_polygon(pts, with_alpha(c, alpha), Stroke::NONE));
+                painter.add(Shape::convex_polygon(
+                    pts,
+                    with_alpha(c, alpha),
+                    Stroke::NONE,
+                ));
             }
             SeasonalTheme::Summer => {
                 // Upward-drifting glowing fireflies / sun motes
@@ -545,7 +569,8 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
             }
             SeasonalTheme::Autumn => {
                 // Tumbling rotated leaf diamonds drifting diagonally downward
-                let y = rect.top() + (t * (speed * 0.92) + phase * 64.0).rem_euclid(height_span) - 14.0;
+                let y =
+                    rect.top() + (t * (speed * 0.92) + phase * 64.0).rem_euclid(height_span) - 14.0;
                 let base_x = (x_ratio * w + t * 10.0).rem_euclid(width_span) - 15.0;
                 let x = rect.left() + base_x + drift_offset * 1.15;
                 let c = match variant % 3 {
@@ -560,7 +585,11 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                     angle,
                     &[(0.0, -s), (s * 0.68, 0.0), (0.0, s), (-s * 0.68, 0.0)],
                 );
-                painter.add(Shape::convex_polygon(pts, with_alpha(c, alpha), Stroke::NONE));
+                painter.add(Shape::convex_polygon(
+                    pts,
+                    with_alpha(c, alpha),
+                    Stroke::NONE,
+                ));
             }
             SeasonalTheme::Winter => {
                 // Crisp falling snow dots + occasional 6-ray star crystal sparkles
@@ -630,11 +659,23 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                     let r = size * 1.1;
                     let halo_a = (opacity * pulse * 0.45 * 255.0).clamp(0.0, 255.0) as u8;
                     let core_a = ((opacity + 0.2) * pulse * 255.0).clamp(0.0, 255.0) as u8;
-                    painter.circle_filled(Pos2::new(x, y), r * 1.7, with_alpha(theme.accent(), halo_a));
-                    painter.circle_filled(Pos2::new(x, y), r * 0.6, with_alpha(theme.accent(), core_a));
+                    painter.circle_filled(
+                        Pos2::new(x, y),
+                        r * 1.7,
+                        with_alpha(theme.accent(), halo_a),
+                    );
+                    painter.circle_filled(
+                        Pos2::new(x, y),
+                        r * 0.6,
+                        with_alpha(theme.accent(), core_a),
+                    );
                 } else {
                     let alpha = (opacity * 255.0).clamp(0.0, 255.0) as u8;
-                    painter.circle_filled(Pos2::new(x, y), size * 0.55, with_alpha(Color32::WHITE, alpha));
+                    painter.circle_filled(
+                        Pos2::new(x, y),
+                        size * 0.55,
+                        with_alpha(Color32::WHITE, alpha),
+                    );
                 }
             }
             SeasonalTheme::Easter => {
@@ -642,7 +683,12 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                 let raw_y = (t * (speed * 0.58) + phase * 65.0).rem_euclid(height_span);
                 let y = rect.bottom() + 14.0 - raw_y;
                 let x = rect.left() + x_ratio * w + drift_offset;
-                let colors = [theme.primary(), theme.secondary(), theme.accent(), theme.glow()];
+                let colors = [
+                    theme.primary(),
+                    theme.secondary(),
+                    theme.accent(),
+                    theme.glow(),
+                ];
                 let c = colors[variant % colors.count_len()];
                 let alpha = ((opacity + 0.08) * 255.0).clamp(0.0, 255.0) as u8;
                 let rx = size * 0.72;
@@ -653,7 +699,11 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                     *slot = (a.cos() * rx, a.sin() * ry);
                 }
                 let pts = rotated_polygon(Pos2::new(x, y), angle * 0.7, &local);
-                painter.add(Shape::convex_polygon(pts, with_alpha(c, alpha), Stroke::NONE));
+                painter.add(Shape::convex_polygon(
+                    pts,
+                    with_alpha(c, alpha),
+                    Stroke::NONE,
+                ));
             }
         }
     }
@@ -738,7 +788,14 @@ pub fn glass_badge(ui: &mut Ui, text: &str, color: Color32) {
         });
 }
 
-pub fn metric_tile(ui: &mut Ui, palette: &Palette, title: &str, value: &str, unit: &str, color: Color32) {
+pub fn metric_tile(
+    ui: &mut Ui,
+    palette: &Palette,
+    title: &str,
+    value: &str,
+    unit: &str,
+    color: Color32,
+) {
     Frame::new()
         .fill(with_alpha(color, 30))
         .stroke(Stroke::new(1.0_f32, with_alpha(color, 105)))
@@ -780,15 +837,30 @@ mod tests {
     #[test]
     fn calendar_resolves_all_seasons_and_holidays() {
         // Christmas window (Dec 1 - Jan 6)
-        assert_eq!(SeasonalTheme::for_ymd(2026, 12, 25), SeasonalTheme::Christmas);
-        assert_eq!(SeasonalTheme::for_ymd(2026, 12, 1), SeasonalTheme::Christmas);
+        assert_eq!(
+            SeasonalTheme::for_ymd(2026, 12, 25),
+            SeasonalTheme::Christmas
+        );
+        assert_eq!(
+            SeasonalTheme::for_ymd(2026, 12, 1),
+            SeasonalTheme::Christmas
+        );
         assert_eq!(SeasonalTheme::for_ymd(2027, 1, 2), SeasonalTheme::Christmas);
         assert_eq!(SeasonalTheme::for_ymd(2027, 1, 6), SeasonalTheme::Christmas);
 
         // Halloween window (Oct 15 - Nov 2)
-        assert_eq!(SeasonalTheme::for_ymd(2026, 10, 15), SeasonalTheme::Halloween);
-        assert_eq!(SeasonalTheme::for_ymd(2026, 10, 31), SeasonalTheme::Halloween);
-        assert_eq!(SeasonalTheme::for_ymd(2026, 11, 2), SeasonalTheme::Halloween);
+        assert_eq!(
+            SeasonalTheme::for_ymd(2026, 10, 15),
+            SeasonalTheme::Halloween
+        );
+        assert_eq!(
+            SeasonalTheme::for_ymd(2026, 10, 31),
+            SeasonalTheme::Halloween
+        );
+        assert_eq!(
+            SeasonalTheme::for_ymd(2026, 11, 2),
+            SeasonalTheme::Halloween
+        );
 
         // Easter 2025 is 2025-04-20 (window: Apr 10 - Apr 23)
         assert_eq!(SeasonalTheme::for_ymd(2025, 4, 9), SeasonalTheme::Spring);

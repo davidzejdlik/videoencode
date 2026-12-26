@@ -1047,14 +1047,13 @@ impl VideoEncodeApp {
                                             },
                                         );
                                         ui.label(
-                                            RichText::new(item.label())
-                                                .size(13.0)
-                                                .strong()
-                                                .color(if selected {
+                                            RichText::new(item.label()).size(13.0).strong().color(
+                                                if selected {
                                                     Color32::WHITE
                                                 } else {
                                                     palette.muted
-                                                }),
+                                                },
+                                            ),
                                         );
                                     });
                                 })
@@ -1233,7 +1232,11 @@ impl VideoEncodeApp {
                             label = label.strong().color(Color32::WHITE);
                         }
                         ui.label(label);
-                        ui.label(RichText::new(subtitle).size(10.0).color(palette.subtle_text));
+                        ui.label(
+                            RichText::new(subtitle)
+                                .size(10.0)
+                                .color(palette.subtle_text),
+                        );
                     });
                 });
             })
@@ -1267,7 +1270,12 @@ impl VideoEncodeApp {
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
-                        ui.label(RichText::new(glyph).size(22.0).strong().color(palette.accent));
+                        ui.label(
+                            RichText::new(glyph)
+                                .size(22.0)
+                                .strong()
+                                .color(palette.accent),
+                        );
                     });
 
                 ui.vertical(|ui| {
@@ -2093,16 +2101,13 @@ impl VideoEncodeApp {
         } else {
             "Decode & Verify"
         };
-        let btn = egui::Button::new(
-            RichText::new(btn_title)
-                .size(13.5)
-                .strong()
-                .color(if enabled {
-                    Color32::from_rgb(10, 14, 18)
-                } else {
-                    palette.muted
-                }),
-        )
+        let btn = egui::Button::new(RichText::new(btn_title).size(13.5).strong().color(
+            if enabled {
+                Color32::from_rgb(10, 14, 18)
+            } else {
+                palette.muted
+            },
+        ))
         .fill(if enabled {
             palette.primary
         } else {
