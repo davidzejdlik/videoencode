@@ -19,9 +19,9 @@ use crate::models::{
     LogEntry, LogLevel, PresetOption, StegoPayloadSource,
 };
 use crate::theme::{
-    self, card_frame, glass_badge, glass_card_frame, kv_row, metric_tile, paint_accent_strip,
-    pill_badge, sidebar_frame, tinted_banner_frame, with_alpha, Palette, SeasonalTheme,
-    ThemeSelection,
+    self, contrasting_text, glass_badge, glass_card_frame, inset_frame, kv_row, metric_tile,
+    paint_accent_strip, pill_badge, sidebar_frame, tinted_banner_frame, with_alpha, Palette,
+    SeasonalTheme, CORNER_RADIUS,
 };
 use crate::worker::{
     spawn_check_updates, spawn_decode, spawn_encode, spawn_inspect, spawn_install_update,
@@ -32,7 +32,8 @@ use crate::worker::{
 const MAX_LOG_ENTRIES: usize = 500;
 
 pub struct VideoEncodeApp {
-    pub theme_selection: ThemeSelection,
+    pub active_theme: SeasonalTheme,
+    pub last_theme_check: Instant,
     pub app_started: Instant,
     pub last_applied_theme: Option<SeasonalTheme>,
 
@@ -105,7 +106,7 @@ pub struct VideoEncodeApp {
 impl VideoEncodeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, tools: ToolsReport, smoke_test: bool) -> Self {
         let mut app = Self::with_tools(tools, smoke_test);
-        let active = app.theme_selection.resolved();
+        let active = app.active_theme;
         theme::apply_theme(&cc.egui_ctx, active);
         app.last_applied_theme = Some(active);
         app
@@ -113,7 +114,8 @@ impl VideoEncodeApp {
 
     pub fn with_tools(tools: ToolsReport, smoke_test: bool) -> Self {
         let mut app = Self {
-            theme_selection: theme::load_saved_theme_selection(),
+            active_theme: SeasonalTheme::for_today(),
+            last_theme_check: Instant::now(),
             app_started: Instant::now(),
             last_applied_theme: None,
             mode: AppMode::Encode,
@@ -1009,20 +1011,15 @@ impl VideoEncodeApp {
                         for item in AppMode::ALL {
                             let selected = self.mode == item;
                             let fill = if selected {
-                                with_alpha(palette.primary, 68)
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            let border = if selected {
-                                with_alpha(palette.primary, 155)
+                                with_alpha(palette.primary, 56)
                             } else {
                                 Color32::TRANSPARENT
                             };
                             let resp = Frame::new()
                                 .fill(fill)
-                                .stroke(Stroke::new(1.0_f32, border))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(10, 6))
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(CORNER_RADIUS))
+                                .inner_margin(Margin::symmetric(10, 7))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
@@ -1030,13 +1027,6 @@ impl VideoEncodeApp {
                                             Vec2::splat(7.0),
                                             egui::Sense::hover(),
                                         );
-                                        if selected {
-                                            ui.painter().circle_filled(
-                                                rect.center(),
-                                                4.5,
-                                                with_alpha(palette.primary, 85),
-                                            );
-                                        }
                                         ui.painter().circle_filled(
                                             rect.center(),
                                             3.0,
@@ -1066,49 +1056,6 @@ impl VideoEncodeApp {
                         }
                         if mode_changed {
                             self.on_mode_changed(ctx);
-                        }
-
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-
-                        // Seasons & Holidays theme picker
-                        ui.label(
-                            RichText::new("SEASONS & HOLIDAYS")
-                                .size(10.5)
-                                .strong()
-                                .color(palette.subtle_text),
-                        );
-                        ui.add_space(3.0);
-
-                        let today_theme = SeasonalTheme::for_today();
-                        self.render_theme_row(
-                            ui,
-                            palette,
-                            ThemeSelection::Auto,
-                            "Auto (Calendar)",
-                            &format!("Now: {}", today_theme.display_name()),
-                            palette.accent,
-                        );
-                        for t in SeasonalTheme::SEASONS {
-                            self.render_theme_row(
-                                ui,
-                                palette,
-                                ThemeSelection::from_theme(t),
-                                t.display_name(),
-                                "Season",
-                                t.primary(),
-                            );
-                        }
-                        for t in SeasonalTheme::HOLIDAYS {
-                            self.render_theme_row(
-                                ui,
-                                palette,
-                                ThemeSelection::from_theme(t),
-                                t.display_name(),
-                                "Holiday",
-                                t.primary(),
-                            );
                         }
 
                         ui.add_space(10.0);
@@ -1191,63 +1138,6 @@ impl VideoEncodeApp {
             });
     }
 
-    fn render_theme_row(
-        &mut self,
-        ui: &mut Ui,
-        palette: &Palette,
-        selection: ThemeSelection,
-        title: &str,
-        subtitle: &str,
-        color: Color32,
-    ) {
-        let selected = self.theme_selection == selection;
-        let fill = if selected {
-            with_alpha(color, 44)
-        } else {
-            Color32::TRANSPARENT
-        };
-        let border = if selected {
-            with_alpha(color, 128)
-        } else {
-            Color32::TRANSPARENT
-        };
-        let resp = Frame::new()
-            .fill(fill)
-            .stroke(Stroke::new(1.0_f32, border))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-                    if selected {
-                        ui.painter()
-                            .circle_filled(rect.center(), 5.0, with_alpha(color, 78));
-                    }
-                    ui.painter().circle_filled(rect.center(), 3.2, color);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let mut label = RichText::new(title).size(12.0);
-                        if selected {
-                            label = label.strong().color(Color32::WHITE);
-                        }
-                        ui.label(label);
-                        ui.label(
-                            RichText::new(subtitle)
-                                .size(10.0)
-                                .color(palette.subtle_text),
-                        );
-                    });
-                });
-            })
-            .response
-            .interact(egui::Sense::click());
-        if resp.clicked() && !selected {
-            self.theme_selection = selection;
-            theme::save_theme_selection(selection);
-        }
-    }
-
     fn render_header(
         &mut self,
         ui: &mut Ui,
@@ -1265,9 +1155,9 @@ impl VideoEncodeApp {
                     AppMode::Inspect => "ℹ",
                 };
                 Frame::new()
-                    .fill(with_alpha(palette.accent, 36))
-                    .stroke(Stroke::new(1.0_f32, with_alpha(palette.accent, 118)))
-                    .corner_radius(CornerRadius::same(12))
+                    .fill(with_alpha(palette.accent, 40))
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(CORNER_RADIUS))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.label(
@@ -1317,7 +1207,7 @@ impl VideoEncodeApp {
 
         if !self.tools_report.all_required_available() {
             ui.add_space(6.0);
-            tinted_banner_frame(palette.warn_bg, palette.orange).show(ui, |ui| {
+            tinted_banner_frame(palette.warn_bg).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
@@ -1387,15 +1277,15 @@ impl VideoEncodeApp {
         }
 
         ui.add_space(4.0);
-        let (bg, border, title_color) = if self.update_status_is_error {
-            (palette.err_bg, palette.red, palette.red)
+        let (bg, title_color) = if self.update_status_is_error {
+            (palette.err_bg, palette.red)
         } else if show_available || self.updating {
-            (palette.pill_bg, palette.accent, palette.accent)
+            (with_alpha(palette.accent, 36), palette.accent)
         } else {
-            (palette.pill_bg, palette.green, palette.green)
+            (with_alpha(palette.green, 32), palette.green)
         };
 
-        tinted_banner_frame(bg, border).show(ui, |ui| {
+        tinted_banner_frame(bg).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(info) = self
                 .update_info
@@ -1422,7 +1312,13 @@ impl VideoEncodeApp {
                         if ui
                             .add_enabled(
                                 !self.is_working,
-                                egui::Button::new("Update & Restart").small(),
+                                egui::Button::new(
+                                    RichText::new("Update & Restart")
+                                        .strong()
+                                        .color(contrasting_text(palette.primary)),
+                                )
+                                .fill(palette.primary)
+                                .small(),
                             )
                             .clicked()
                         {
@@ -1495,13 +1391,13 @@ impl VideoEncodeApp {
         });
 
         if self.payload_source == StegoPayloadSource::File {
-            self.render_drop_zone(ui, ctx, palette);
+            self.render_drop_zone(ui, ctx, palette, false);
         } else {
             Frame::new()
                 .fill(palette.input_bg)
-                .stroke(Stroke::new(1.0_f32, palette.card_border))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(6))
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(CORNER_RADIUS))
+                .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
                     ScrollArea::vertical()
                         .id_salt("secret_text_scroll")
@@ -1557,10 +1453,10 @@ impl VideoEncodeApp {
             };
             let box_w = (ui.available_width() - reserve_buttons).max(120.0);
             Frame::new()
-                .fill(palette.card_bg)
-                .stroke(Stroke::new(1.0_f32, palette.card_border))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(8, 5))
+                .fill(palette.inset_bg)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(CORNER_RADIUS))
+                .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.set_min_width(box_w);
                     ui.set_max_width(box_w);
@@ -1594,93 +1490,84 @@ impl VideoEncodeApp {
         ui.label(RichText::new(hint).size(11.0).color(palette.subtle_text));
     }
 
-    fn render_drop_zone(&mut self, ui: &mut Ui, ctx: &egui::Context, palette: &Palette) {
+    fn render_drop_zone(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        palette: &Palette,
+        standalone: bool,
+    ) {
         let is_hovered = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        let border_color = if is_hovered {
-            palette.accent
+        let frame = if standalone {
+            let glow = if is_hovered {
+                palette.glow
+            } else {
+                palette.primary
+            };
+            let mut f = glass_card_frame(palette, glow);
+            if is_hovered {
+                f = f.fill(with_alpha(palette.primary, 46));
+            }
+            f
         } else {
-            palette.card_border
-        };
-        let fill_color = if is_hovered {
-            Color32::from_rgba_unmultiplied(
-                palette.accent.r(),
-                palette.accent.g(),
-                palette.accent.b(),
-                26,
-            )
-        } else {
-            palette.card_bg
+            inset_frame(if is_hovered {
+                with_alpha(palette.primary, 42)
+            } else {
+                palette.inset_bg
+            })
         };
 
-        let resp = Frame::new()
-            .fill(fill_color)
-            .stroke(Stroke::new(
-                if is_hovered { 2.0_f32 } else { 1.0_f32 },
-                border_color,
-            ))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(16, 16))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical_centered(|ui| {
-                    let icon_glyph = if self.selected_file.is_none() {
-                        "📄+"
-                    } else if self.mode == AppMode::Encode {
-                        "📄"
-                    } else {
-                        "🎬"
-                    };
-                    ui.label(RichText::new(icon_glyph).size(26.0).color(if is_hovered {
-                        palette.accent
-                    } else {
-                        palette.muted
-                    }));
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                let icon_glyph = if self.selected_file.is_none() {
+                    "📄+"
+                } else if self.mode == AppMode::Encode {
+                    "📄"
+                } else {
+                    "🎬"
+                };
+                ui.label(RichText::new(icon_glyph).size(26.0).color(if is_hovered {
+                    palette.glow
+                } else {
+                    palette.primary
+                }));
 
-                    if let Some(file) = &self.selected_file {
-                        ui.label(RichText::new(file_name_str(file)).size(14.5).strong());
-                        if let Some(size) = self.selected_file_size {
-                            ui.label(
-                                RichText::new(Formatters::bytes_with_exact(size))
-                                    .size(11.5)
-                                    .color(palette.muted),
-                            );
-                        }
-                    } else {
+                if let Some(file) = &self.selected_file {
+                    ui.label(RichText::new(file_name_str(file)).size(14.5).strong());
+                    if let Some(size) = self.selected_file_size {
                         ui.label(
-                            RichText::new(self.drop_prompt())
-                                .size(12.5)
+                            RichText::new(Formatters::bytes_with_exact(size))
+                                .size(11.5)
                                 .color(palette.muted),
                         );
                     }
+                } else {
+                    ui.label(
+                        RichText::new(self.drop_prompt())
+                            .size(12.5)
+                            .color(palette.muted),
+                    );
+                }
 
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let btn_w = if self.selected_file.is_some() {
-                            160.0
-                        } else {
-                            104.0
-                        };
-                        let pad = ((ui.available_width() - btn_w) * 0.5).max(0.0);
-                        ui.add_space(pad);
-                        if ui.button("Choose File…").clicked() {
-                            self.choose_input_file(ctx);
-                        }
-                        if self.selected_file.is_some() && ui.button("Clear").clicked() {
-                            self.clear_selection();
-                        }
-                    });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let btn_w = if self.selected_file.is_some() {
+                        160.0
+                    } else {
+                        104.0
+                    };
+                    let pad = ((ui.available_width() - btn_w) * 0.5).max(0.0);
+                    ui.add_space(pad);
+                    if ui.button("Choose File…").clicked() {
+                        self.choose_input_file(ctx);
+                    }
+                    if self.selected_file.is_some() && ui.button("Clear").clicked() {
+                        self.clear_selection();
+                    }
                 });
-            })
-            .response;
-
-        if is_hovered {
-            ui.painter().rect_stroke(
-                resp.rect,
-                CornerRadius::same(12),
-                Stroke::new(2.0_f32, palette.accent),
-                egui::StrokeKind::Inside,
-            );
-        }
+            });
+        });
     }
 
     fn render_youtube_url_section(&mut self, ui: &mut Ui, ctx: &egui::Context, palette: &Palette) {
@@ -1774,7 +1661,7 @@ impl VideoEncodeApp {
     }
 
     fn render_encryption_section(&mut self, ui: &mut Ui, palette: &Palette) {
-        card_frame(palette).show(ui, |ui| {
+        inset_frame(palette.inset_bg).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (title, color) = if self.has_secret() {
@@ -1820,7 +1707,7 @@ impl VideoEncodeApp {
             });
 
             if !self.has_secret() {
-                tinted_banner_frame(palette.warn_bg, palette.orange).show(ui, |ui| {
+                tinted_banner_frame(palette.warn_bg).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
                         RichText::new(
@@ -1901,7 +1788,7 @@ impl VideoEncodeApp {
             if self.models_report.is_none() {
                 spawn_model_list(self.worker.tx.clone(), ui.ctx().clone());
             }
-            card_frame(palette).show(ui, |ui| {
+            inset_frame(palette.inset_bg).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let (w_label, rt_label, can_dl) = if let Some(rep) = &self.models_report {
                     let m_opt = rep.models.iter().find(|m| m.id == mid);
@@ -1985,7 +1872,7 @@ impl VideoEncodeApp {
             }
         }
 
-        card_frame(palette).show(ui, |ui| {
+        inset_frame(palette.inset_bg).show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::CollapsingHeader::new(RichText::new("How this preset works").size(12.0).strong())
                 .id_salt("preset_explanation_header")
@@ -2056,7 +1943,7 @@ impl VideoEncodeApp {
                 .size(13.5)
                 .strong()
                 .color(if enabled {
-                    Color32::from_rgb(10, 14, 18)
+                    contrasting_text(palette.primary)
                 } else {
                     palette.muted
                 }),
@@ -2066,7 +1953,7 @@ impl VideoEncodeApp {
         } else {
             palette.pill_bg
         })
-        .min_size(Vec2::new(ui.available_width(), 36.0));
+        .min_size(Vec2::new(ui.available_width(), 38.0));
         if ui.add_enabled(enabled, btn).clicked() {
             self.start_encode(ctx);
         }
@@ -2103,7 +1990,7 @@ impl VideoEncodeApp {
         };
         let btn = egui::Button::new(RichText::new(btn_title).size(13.5).strong().color(
             if enabled {
-                Color32::from_rgb(10, 14, 18)
+                contrasting_text(palette.primary)
             } else {
                 palette.muted
             },
@@ -2113,7 +2000,7 @@ impl VideoEncodeApp {
         } else {
             palette.pill_bg
         })
-        .min_size(Vec2::new(ui.available_width(), 36.0));
+        .min_size(Vec2::new(ui.available_width(), 38.0));
         if ui.add_enabled(enabled, btn).clicked() {
             self.start_decode(ctx);
         }
@@ -2163,10 +2050,10 @@ impl VideoEncodeApp {
             };
             let box_w = (ui.available_width() - 88.0).max(120.0);
             Frame::new()
-                .fill(palette.card_bg)
-                .stroke(Stroke::new(1.0_f32, palette.card_border))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(8, 5))
+                .fill(palette.inset_bg)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(CORNER_RADIUS))
+                .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.set_min_width(box_w);
                     ui.set_max_width(box_w);
@@ -2185,7 +2072,7 @@ impl VideoEncodeApp {
         if self.is_working {
             self.render_progress_card(ui, palette);
         } else if let Some(err) = &self.error_message {
-            tinted_banner_frame(palette.err_bg, palette.red).show(ui, |ui| {
+            tinted_banner_frame(palette.err_bg).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("⚠ Error").strong().color(palette.red));
@@ -2214,7 +2101,7 @@ impl VideoEncodeApp {
     }
 
     fn render_progress_card(&mut self, ui: &mut Ui, palette: &Palette) {
-        card_frame(palette).show(ui, |ui| {
+        glass_card_frame(palette, palette.glow).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let msg = self
@@ -2725,7 +2612,7 @@ impl VideoEncodeApp {
             .frame(
                 Frame::new()
                     .fill(palette.sidebar_bg)
-                    .stroke(Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 26)))
+                    .stroke(Stroke::NONE)
                     .inner_margin(Margin::symmetric(12, 6)),
             )
             .show(ctx, |ui| {
@@ -2768,8 +2655,9 @@ impl VideoEncodeApp {
 
                 Frame::new()
                     .fill(palette.log_bg)
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(8, 6))
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(CORNER_RADIUS))
+                    .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ScrollArea::vertical()
                             .id_salt("activity_log_scroll")
@@ -2825,7 +2713,7 @@ impl VideoEncodeApp {
             .frame(
                 Frame::new()
                     .fill(palette.sidebar_bg)
-                    .stroke(Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 26)))
+                    .stroke(Stroke::NONE)
                     .inner_margin(Margin::symmetric(12, 0)),
             )
             .show(ctx, |ui| {
@@ -2957,7 +2845,7 @@ impl VideoEncodeApp {
                     ui.label(RichText::new(rt_txt).size(11.0));
                     ui.add_space(8.0);
                     for m in rep.models {
-                        card_frame(palette).show(ui, |ui| {
+                        inset_frame(palette.inset_bg).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.label(
@@ -3052,7 +2940,7 @@ impl VideoEncodeApp {
                     .id_salt("how_it_works_scroll")
                     .max_height(430.0)
                     .show(ui, |ui| {
-                        card_frame(palette).show(ui, |ui| {
+                        inset_frame(palette.inset_bg).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
                                 RichText::new("1. Compare the Encoding Families")
@@ -3099,7 +2987,7 @@ impl VideoEncodeApp {
                         });
 
                         ui.add_space(8.0);
-                        card_frame(palette).show(ui, |ui| {
+                        inset_frame(palette.inset_bg).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
                                 RichText::new("2. Steganography Methods — Which should I pick?")
@@ -3155,7 +3043,7 @@ impl VideoEncodeApp {
                         });
 
                         ui.add_space(8.0);
-                        card_frame(palette).show(ui, |ui| {
+                        inset_frame(palette.inset_bg).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
                                 RichText::new("3. How the Recipient Safely Decodes Hidden Data")
@@ -3223,7 +3111,11 @@ impl eframe::App for VideoEncodeApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
 
-        let active_theme = self.theme_selection.resolved();
+        if self.last_theme_check.elapsed() >= Duration::from_secs(60) {
+            self.active_theme = SeasonalTheme::for_today();
+            self.last_theme_check = Instant::now();
+        }
+        let active_theme = self.active_theme;
         if self.last_applied_theme != Some(active_theme) {
             theme::apply_theme(ctx, active_theme);
             self.last_applied_theme = Some(active_theme);
@@ -3232,7 +3124,7 @@ impl eframe::App for VideoEncodeApp {
         theme::paint_seasonal_background(ctx, active_theme, elapsed_secs);
 
         if !self.smoke_test {
-            ctx.request_repaint_after(Duration::from_millis(33));
+            ctx.request_repaint();
         }
 
         let palette = Palette::from_theme(active_theme);
@@ -3252,14 +3144,14 @@ impl eframe::App for VideoEncodeApp {
                         self.render_header(ui, ctx, &palette, active_theme);
                         ui.add_space(12.0);
 
-                        glass_card_frame(&palette, palette.primary).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            if self.mode == AppMode::Encode && self.preset.is_stego() {
+                        if self.mode == AppMode::Encode && self.preset.is_stego() {
+                            glass_card_frame(&palette, palette.primary).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 self.render_stego_payload_section(ui, ctx, &palette);
-                            } else {
-                                self.render_drop_zone(ui, ctx, &palette);
-                            }
-                        });
+                            });
+                        } else {
+                            self.render_drop_zone(ui, ctx, &palette, true);
+                        }
 
                         if self.mode == AppMode::Decode || self.mode == AppMode::Inspect {
                             ui.add_space(10.0);

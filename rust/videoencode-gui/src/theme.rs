@@ -1,11 +1,13 @@
 use std::f32::consts::{PI, TAU};
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
     self, Color32, CornerRadius, Frame, LayerId, Margin, Mesh, Pos2, RichText, Shadow, Shape,
     Stroke, Ui, Vec2,
 };
+
+/// Unified corner radius across all rounded UI surfaces.
+pub const CORNER_RADIUS: u8 = 12;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum SeasonalTheme {
@@ -19,9 +21,6 @@ pub enum SeasonalTheme {
 }
 
 impl SeasonalTheme {
-    pub const SEASONS: [Self; 4] = [Self::Spring, Self::Summer, Self::Autumn, Self::Winter];
-    pub const HOLIDAYS: [Self; 3] = [Self::Halloween, Self::Christmas, Self::Easter];
-
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Spring => "Spring",
@@ -118,6 +117,16 @@ impl SeasonalTheme {
         }
     }
 
+    pub fn bg_mid(self) -> Color32 {
+        let top = self.bg_top();
+        let bot = self.bg_bottom();
+        Color32::from_rgb(
+            ((top.r() as u16 + bot.r() as u16) / 2).saturating_add(3) as u8,
+            ((top.g() as u16 + bot.g() as u16) / 2).saturating_add(3) as u8,
+            ((top.b() as u16 + bot.b() as u16) / 2).saturating_add(4) as u8,
+        )
+    }
+
     pub fn strip_colors(self) -> [Color32; 7] {
         let p = self.primary();
         let s = self.secondary();
@@ -173,13 +182,13 @@ impl SeasonalTheme {
 fn civil_from_days(z: i64) -> (i32, u32, u32) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64; // [0, 146096]
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
     let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
-    let mp = (5 * doy + 2) / 153; // [0, 11]
-    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + if m <= 2 { 1 } else { 0 };
     (year as i32, m as u32, d as u32)
 }
@@ -215,108 +224,22 @@ fn western_easter_days(year: i32) -> i64 {
     days_from_civil(year, month, day)
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
-pub enum ThemeSelection {
-    Auto,
-    Spring,
-    Summer,
-    Autumn,
-    Winter,
-    Halloween,
-    Christmas,
-    Easter,
-}
-
-impl ThemeSelection {
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Spring => "spring",
-            Self::Summer => "summer",
-            Self::Autumn => "autumn",
-            Self::Winter => "winter",
-            Self::Halloween => "halloween",
-            Self::Christmas => "christmas",
-            Self::Easter => "easter",
+/// Returns high-contrast foreground text (dark ink or white) for a background color.
+pub fn contrasting_text(bg: Color32) -> Color32 {
+    let linearize = |c: u8| {
+        let s = c as f32 / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
         }
-    }
-
-    pub fn from_id(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "spring" => Self::Spring,
-            "summer" => Self::Summer,
-            "autumn" => Self::Autumn,
-            "winter" => Self::Winter,
-            "halloween" => Self::Halloween,
-            "christmas" => Self::Christmas,
-            "easter" => Self::Easter,
-            _ => Self::Auto,
-        }
-    }
-
-    pub fn from_theme(theme: SeasonalTheme) -> Self {
-        match theme {
-            SeasonalTheme::Spring => Self::Spring,
-            SeasonalTheme::Summer => Self::Summer,
-            SeasonalTheme::Autumn => Self::Autumn,
-            SeasonalTheme::Winter => Self::Winter,
-            SeasonalTheme::Halloween => Self::Halloween,
-            SeasonalTheme::Christmas => Self::Christmas,
-            SeasonalTheme::Easter => Self::Easter,
-        }
-    }
-
-    pub fn resolved(self) -> SeasonalTheme {
-        match self {
-            Self::Auto => SeasonalTheme::for_today(),
-            Self::Spring => SeasonalTheme::Spring,
-            Self::Summer => SeasonalTheme::Summer,
-            Self::Autumn => SeasonalTheme::Autumn,
-            Self::Winter => SeasonalTheme::Winter,
-            Self::Halloween => SeasonalTheme::Halloween,
-            Self::Christmas => SeasonalTheme::Christmas,
-            Self::Easter => SeasonalTheme::Easter,
-        }
-    }
-}
-
-fn theme_config_path() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(dir).join("videoencode").join("theme.txt"));
-    }
-    #[cfg(windows)]
-    if let Some(dir) = std::env::var_os("APPDATA").filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(dir).join("videoencode").join("theme.txt"));
-    }
-    if let Some(home) = std::env::var_os("HOME").filter(|s| !s.is_empty()) {
-        return Some(
-            PathBuf::from(home)
-                .join(".config")
-                .join("videoencode")
-                .join("theme.txt"),
-        );
-    }
-    None
-}
-
-pub fn load_saved_theme_selection() -> ThemeSelection {
-    let Some(path) = theme_config_path() else {
-        return ThemeSelection::Auto;
     };
-    match std::fs::read_to_string(path) {
-        Ok(contents) => ThemeSelection::from_id(&contents),
-        Err(_) => ThemeSelection::Auto,
+    let lum = 0.2126 * linearize(bg.r()) + 0.7152 * linearize(bg.g()) + 0.0722 * linearize(bg.b());
+    if lum > 0.22 {
+        Color32::from_rgb(11, 15, 21)
+    } else {
+        Color32::WHITE
     }
-}
-
-pub fn save_theme_selection(selection: ThemeSelection) {
-    let Some(path) = theme_config_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(path, selection.id());
 }
 
 pub struct Palette {
@@ -330,8 +253,8 @@ pub struct Palette {
     pub muted: Color32,
     pub subtle_text: Color32,
     pub card_bg: Color32,
-    pub card_border: Color32,
     pub sidebar_bg: Color32,
+    pub inset_bg: Color32,
     pub input_bg: Color32,
     pub pill_bg: Color32,
     pub log_bg: Color32,
@@ -342,6 +265,8 @@ pub struct Palette {
 impl Palette {
     pub fn from_theme(theme: SeasonalTheme) -> Self {
         let top = theme.bg_top();
+        let bot = theme.bg_bottom();
+        let avg = |a: u8, b: u8| ((a as u16 + b as u16) / 2) as u8;
         Self {
             primary: theme.primary(),
             accent: theme.accent(),
@@ -350,26 +275,26 @@ impl Palette {
             green: Color32::from_rgb(52, 211, 153),
             orange: Color32::from_rgb(251, 191, 36),
             red: Color32::from_rgb(248, 113, 113),
-            muted: Color32::from_rgb(168, 180, 196),
-            subtle_text: Color32::from_rgb(122, 134, 152),
+            muted: Color32::from_rgb(190, 200, 214),
+            subtle_text: Color32::from_rgb(152, 164, 182),
             card_bg: Color32::from_rgba_unmultiplied(
-                top.r().saturating_add(18),
-                top.g().saturating_add(18),
-                top.b().saturating_add(22),
-                172,
+                avg(top.r(), bot.r()).saturating_add(16),
+                avg(top.g(), bot.g()).saturating_add(18),
+                avg(top.b(), bot.b()).saturating_add(23),
+                198,
             ),
-            card_border: Color32::from_rgba_unmultiplied(255, 255, 255, 48),
             sidebar_bg: Color32::from_rgba_unmultiplied(
-                top.r().saturating_add(8),
-                top.g().saturating_add(8),
-                top.b().saturating_add(12),
-                202,
+                top.r().saturating_add(6),
+                top.g().saturating_add(7),
+                top.b().saturating_add(10),
+                218,
             ),
-            input_bg: Color32::from_rgba_unmultiplied(0, 0, 0, 88),
-            pill_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
-            log_bg: Color32::from_rgba_unmultiplied(0, 0, 0, 96),
-            warn_bg: Color32::from_rgba_unmultiplied(245, 158, 11, 34),
-            err_bg: Color32::from_rgba_unmultiplied(239, 68, 68, 34),
+            inset_bg: Color32::from_rgba_unmultiplied(0, 0, 0, 62),
+            input_bg: Color32::from_rgba_unmultiplied(0, 0, 0, 82),
+            pill_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            log_bg: Color32::from_rgba_unmultiplied(0, 0, 0, 88),
+            warn_bg: Color32::from_rgba_unmultiplied(245, 158, 11, 38),
+            err_bg: Color32::from_rgba_unmultiplied(239, 68, 68, 38),
         }
     }
 }
@@ -382,58 +307,106 @@ pub fn apply_theme(ctx: &egui::Context, theme: SeasonalTheme) {
     let mut style = (*ctx.style()).clone();
     let mut visuals = egui::Visuals::dark();
     let palette = Palette::from_theme(theme);
+    let cr = CornerRadius::same(CORNER_RADIUS);
 
     visuals.panel_fill = Color32::TRANSPARENT;
     visuals.window_fill = Color32::from_rgba_unmultiplied(
         palette.bg_top.r().saturating_add(12),
-        palette.bg_top.g().saturating_add(12),
-        palette.bg_top.b().saturating_add(16),
-        240,
+        palette.bg_top.g().saturating_add(13),
+        palette.bg_top.b().saturating_add(17),
+        244,
     );
-    visuals.window_stroke = Stroke::new(1.0_f32, with_alpha(palette.glow, 80));
-    visuals.window_corner_radius = CornerRadius::same(14);
+    visuals.window_stroke = Stroke::new(0.75_f32, with_alpha(palette.glow, 68));
+    visuals.window_corner_radius = cr;
     visuals.extreme_bg_color = palette.input_bg;
     visuals.faint_bg_color = with_alpha(Color32::WHITE, 14);
     visuals.hyperlink_color = palette.glow;
     visuals.selection.bg_fill = with_alpha(palette.primary, 95);
     visuals.selection.stroke = Stroke::new(1.0_f32, palette.primary);
 
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.noninteractive.corner_radius = cr;
+    visuals.widgets.inactive.corner_radius = cr;
     visuals.widgets.inactive.bg_fill = with_alpha(Color32::WHITE, 20);
-    visuals.widgets.inactive.weak_bg_fill = with_alpha(Color32::WHITE, 16);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 36));
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.weak_bg_fill = with_alpha(Color32::WHITE, 14);
+    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+    visuals.widgets.hovered.corner_radius = cr;
     visuals.widgets.hovered.bg_fill = with_alpha(palette.primary, 48);
-    visuals.widgets.hovered.weak_bg_fill = with_alpha(palette.primary, 40);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, with_alpha(palette.primary, 130));
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.weak_bg_fill = with_alpha(palette.primary, 38);
+    visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+    visuals.widgets.active.corner_radius = cr;
     visuals.widgets.active.bg_fill = with_alpha(palette.primary, 82);
-    visuals.widgets.active.weak_bg_fill = with_alpha(palette.primary, 70);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, palette.primary);
+    visuals.widgets.active.weak_bg_fill = with_alpha(palette.primary, 68);
+    visuals.widgets.active.bg_stroke = Stroke::NONE;
 
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.button_padding = egui::vec2(11.0, 6.0);
     ctx.set_style(style);
 }
 
-fn draw_bokeh_orb(
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let u = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * u).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
+/// Smooth GPU radial-gradient mesh with eased alpha falloff (zero banding rings).
+fn draw_smooth_radial_orb(
     painter: &egui::Painter,
     center: Pos2,
     radius: f32,
     color: Color32,
     peak_alpha: f32,
+    segments: usize,
 ) {
-    const LAYERS: usize = 8;
-    for i in (0..LAYERS).rev() {
-        let frac = (i + 1) as f32 / LAYERS as f32;
-        let r = radius * frac;
-        let a = (peak_alpha * (1.0 - frac * 0.85) / LAYERS as f32 * 255.0).clamp(0.0, 255.0) as u8;
-        if a > 0 {
-            painter.circle_filled(center, r, with_alpha(color, a));
+    let mut mesh = Mesh::default();
+    let ring_radii = [0.30_f32, 0.62_f32, 1.0_f32];
+    let ring_alphas = [0.62_f32, 0.22_f32, 0.0_f32];
+
+    // Index 0 is center vertex
+    let center_a = (peak_alpha * 255.0).clamp(0.0, 255.0) as u8;
+    mesh.colored_vertex(center, with_alpha(color, center_a));
+
+    for (r_frac, a_frac) in ring_radii.iter().zip(ring_alphas.iter()) {
+        let r = radius * r_frac;
+        let a = (peak_alpha * a_frac * 255.0).clamp(0.0, 255.0) as u8;
+        let vc = with_alpha(color, a);
+        for s in 0..segments {
+            let angle = s as f32 * TAU / segments as f32;
+            mesh.colored_vertex(
+                Pos2::new(center.x + angle.cos() * r, center.y + angle.sin() * r),
+                vc,
+            );
         }
     }
+
+    // Center fan to ring 0
+    for s in 0..segments {
+        let next = (s + 1) % segments;
+        mesh.add_triangle(0, (1 + s) as u32, (1 + next) as u32);
+    }
+
+    // Quads between consecutive rings
+    for ring in 0..(ring_radii.len() - 1) {
+        let inner_base = 1 + ring * segments;
+        let outer_base = inner_base + segments;
+        for s in 0..segments {
+            let next = (s + 1) % segments;
+            let i0 = (inner_base + s) as u32;
+            let i1 = (inner_base + next) as u32;
+            let o0 = (outer_base + s) as u32;
+            let o1 = (outer_base + next) as u32;
+            mesh.add_triangle(i0, o0, o1);
+            mesh.add_triangle(i0, o1, i1);
+        }
+    }
+
+    painter.add(Shape::mesh(mesh));
 }
 
 fn rotated_polygon(center: Pos2, angle: f32, local_pts: &[(f32, f32)]) -> Vec<Pos2> {
@@ -455,47 +428,68 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
         return;
     }
     let painter = ctx.layer_painter(LayerId::background());
-
-    // 1. Diagonal gradient mesh from bg_top (top-left) to bg_bottom (bottom-right)
-    let top = theme.bg_top();
-    let bot = theme.bg_bottom();
-    let mid = Color32::from_rgb(
-        ((top.r() as u16 + bot.r() as u16) / 2) as u8,
-        ((top.g() as u16 + bot.g() as u16) / 2) as u8,
-        ((top.b() as u16 + bot.b() as u16) / 2) as u8,
-    );
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), mid);
-    mesh.colored_vertex(rect.left_bottom(), mid);
-    mesh.colored_vertex(rect.right_bottom(), bot);
-    mesh.add_triangle(0, 1, 3);
-    mesh.add_triangle(0, 3, 2);
-    painter.add(Shape::mesh(mesh));
-
-    // 2. Three soft ambient bokeh orbs matching macOS / usbtest layout
     let w = rect.width();
     let h = rect.height();
-    draw_bokeh_orb(
+
+    // 1. Smooth 4x4 diagonal gradient mesh interpolating bg_top -> bg_mid -> bg_bottom.
+    let top = theme.bg_top();
+    let mid = theme.bg_mid();
+    let bot = theme.bg_bottom();
+    const GRID: usize = 4;
+    let mut mesh = Mesh::default();
+    for row in 0..GRID {
+        let v = row as f32 / (GRID - 1) as f32;
+        let y = rect.top() + v * h;
+        for col in 0..GRID {
+            let u = col as f32 / (GRID - 1) as f32;
+            let x = rect.left() + u * w;
+            let d = (u + v) * 0.5;
+            let color = if d < 0.5 {
+                lerp_color(top, mid, d * 2.0)
+            } else {
+                lerp_color(mid, bot, (d - 0.5) * 2.0)
+            };
+            mesh.colored_vertex(Pos2::new(x, y), color);
+        }
+    }
+    for row in 0..(GRID - 1) {
+        for col in 0..(GRID - 1) {
+            let i00 = (row * GRID + col) as u32;
+            let i10 = (row * GRID + col + 1) as u32;
+            let i01 = ((row + 1) * GRID + col) as u32;
+            let i11 = ((row + 1) * GRID + col + 1) as u32;
+            mesh.add_triangle(i00, i10, i11);
+            mesh.add_triangle(i00, i11, i01);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+
+    // 2. Three smooth GPU radial light pools (no concentric banding).
+    let max_dim = w.max(h);
+    let pool_radius = max_dim * 0.48;
+    draw_smooth_radial_orb(
         &painter,
-        Pos2::new(rect.left() + w * 0.18, rect.top() + h * 0.18),
-        240.0,
+        Pos2::new(rect.left() + w * 0.16, rect.top() + h * 0.18),
+        pool_radius,
         theme.primary(),
-        0.58,
+        0.22,
+        32,
     );
-    draw_bokeh_orb(
+    draw_smooth_radial_orb(
         &painter,
-        Pos2::new(rect.left() + w * 0.85, rect.top() + h * 0.22),
-        230.0,
+        Pos2::new(rect.left() + w * 0.86, rect.top() + h * 0.20),
+        pool_radius * 0.96,
         theme.secondary(),
-        0.48,
+        0.18,
+        32,
     );
-    draw_bokeh_orb(
+    draw_smooth_radial_orb(
         &painter,
-        Pos2::new(rect.left() + w * 0.55, rect.top() + h * 0.88),
-        210.0,
+        Pos2::new(rect.left() + w * 0.54, rect.top() + h * 0.88),
+        pool_radius * 0.90,
         theme.accent(),
-        0.36,
+        0.13,
+        32,
     );
 
     // 3. 42 deterministic theme-specific ambient particles
@@ -510,7 +504,7 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
         let size = 2.0 + (i % 4) as f32 * 1.1;
         let drift = (8 + (i % 5) * 4) as f32;
         let phase = i as f32 * 0.7;
-        let opacity = 0.22 + (i % 5) as f32 * 0.08;
+        let opacity = 0.20 + (i % 5) as f32 * 0.075;
         let spin = if i % 2 == 0 { 1.0 } else { -1.0 } * (0.6 + (i % 5) as f32 * 0.22);
         let variant = i % 6;
 
@@ -519,7 +513,6 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
 
         match theme {
             SeasonalTheme::Spring => {
-                // Swaying rotated cherry blossom petals
                 let y = rect.top() + (t * speed + phase * 60.0).rem_euclid(height_span) - 14.0;
                 let x = rect.left() + x_ratio * w + drift_offset * 1.35;
                 let c = if variant == 0 {
@@ -551,7 +544,6 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                 ));
             }
             SeasonalTheme::Summer => {
-                // Upward-drifting glowing fireflies / sun motes
                 let raw_y = (t * (speed * 0.65) + phase * 70.0).rem_euclid(height_span);
                 let y = rect.bottom() + 14.0 - raw_y;
                 let x = rect.left() + x_ratio * w + drift_offset;
@@ -562,13 +554,18 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                     theme.accent()
                 };
                 let r = size * 0.9;
-                let halo_a = (opacity * pulse * 0.35 * 255.0).clamp(0.0, 255.0) as u8;
-                let core_a = (opacity * pulse * 1.5 * 255.0).clamp(0.0, 255.0) as u8;
-                painter.circle_filled(Pos2::new(x, y), r * 2.2, with_alpha(c, halo_a));
+                draw_smooth_radial_orb(
+                    &painter,
+                    Pos2::new(x, y),
+                    r * 2.5,
+                    c,
+                    opacity * pulse * 0.62,
+                    12,
+                );
+                let core_a = (opacity * pulse * 1.4 * 255.0).clamp(0.0, 255.0) as u8;
                 painter.circle_filled(Pos2::new(x, y), r * 0.7, with_alpha(c, core_a));
             }
             SeasonalTheme::Autumn => {
-                // Tumbling rotated leaf diamonds drifting diagonally downward
                 let y =
                     rect.top() + (t * (speed * 0.92) + phase * 64.0).rem_euclid(height_span) - 14.0;
                 let base_x = (x_ratio * w + t * 10.0).rem_euclid(width_span) - 15.0;
@@ -592,7 +589,6 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                 ));
             }
             SeasonalTheme::Winter => {
-                // Crisp falling snow dots + occasional 6-ray star crystal sparkles
                 let y = rect.top() + (t * speed + phase * 60.0).rem_euclid(height_span) - 14.0;
                 let x = rect.left() + x_ratio * w + drift_offset;
                 let center = Pos2::new(x, y);
@@ -621,7 +617,6 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                 }
             }
             SeasonalTheme::Halloween => {
-                // Rising glowing embers + flapping bat-wing silhouettes
                 let raw_y = (t * (speed * 0.78) + phase * 68.0).rem_euclid(height_span);
                 let y = rect.bottom() + 14.0 - raw_y;
                 let x = rect.left() + x_ratio * w + drift_offset * 1.1;
@@ -632,10 +627,10 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                     let alpha = ((opacity + 0.18) * 255.0).clamp(0.0, 255.0) as u8;
                     let stroke = Stroke::new(1.4_f32, with_alpha(theme.secondary(), alpha));
                     let left = Pos2::new(x - wing_w, y + flap);
-                    let mid = Pos2::new(x, y - wing_h * 0.2);
+                    let mid_pt = Pos2::new(x, y - wing_h * 0.2);
                     let right = Pos2::new(x + wing_w, y + flap);
-                    painter.line_segment([left, mid], stroke);
-                    painter.line_segment([mid, right], stroke);
+                    painter.line_segment([left, mid_pt], stroke);
+                    painter.line_segment([mid_pt, right], stroke);
                 } else {
                     let c = match variant % 3 {
                         1 => theme.primary(),
@@ -644,26 +639,33 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                     };
                     let flicker = 0.5 + 0.5 * (t * 3.4 + phase * 1.7).sin();
                     let r = size * 0.95;
-                    let halo_a = (opacity * flicker * 0.35 * 255.0).clamp(0.0, 255.0) as u8;
-                    let core_a = (opacity * 1.25 * 255.0).clamp(0.0, 255.0) as u8;
-                    painter.circle_filled(Pos2::new(x, y), r * 2.0, with_alpha(c, halo_a));
+                    draw_smooth_radial_orb(
+                        &painter,
+                        Pos2::new(x, y),
+                        r * 2.4,
+                        c,
+                        opacity * flicker * 0.6,
+                        12,
+                    );
+                    let core_a = (opacity * 1.2 * 255.0).clamp(0.0, 255.0) as u8;
                     painter.circle_filled(Pos2::new(x, y), r * 0.65, with_alpha(c, core_a));
                 }
             }
             SeasonalTheme::Christmas => {
-                // Gentle snowfall + occasional soft golden sparkles
                 let y = rect.top() + (t * speed + phase * 60.0).rem_euclid(height_span) - 10.0;
                 let x = rect.left() + x_ratio * w + drift_offset;
                 if variant == 0 {
                     let pulse = 0.45 + 0.55 * (t * 2.8 + phase).sin();
                     let r = size * 1.1;
-                    let halo_a = (opacity * pulse * 0.45 * 255.0).clamp(0.0, 255.0) as u8;
-                    let core_a = ((opacity + 0.2) * pulse * 255.0).clamp(0.0, 255.0) as u8;
-                    painter.circle_filled(
+                    draw_smooth_radial_orb(
+                        &painter,
                         Pos2::new(x, y),
-                        r * 1.7,
-                        with_alpha(theme.accent(), halo_a),
+                        r * 2.2,
+                        theme.accent(),
+                        opacity * pulse * 0.68,
+                        12,
                     );
+                    let core_a = ((opacity + 0.2) * pulse * 255.0).clamp(0.0, 255.0) as u8;
                     painter.circle_filled(
                         Pos2::new(x, y),
                         r * 0.6,
@@ -679,7 +681,6 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                 }
             }
             SeasonalTheme::Easter => {
-                // Gently rising pastel egg/oval confetti
                 let raw_y = (t * (speed * 0.58) + phase * 65.0).rem_euclid(height_span);
                 let y = rect.bottom() + 14.0 - raw_y;
                 let x = rect.left() + x_ratio * w + drift_offset;
@@ -689,7 +690,7 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
                     theme.accent(),
                     theme.glow(),
                 ];
-                let c = colors[variant % colors.count_len()];
+                let c = colors[variant % colors.len()];
                 let alpha = ((opacity + 0.08) * 255.0).clamp(0.0, 255.0) as u8;
                 let rx = size * 0.72;
                 let ry = size * 0.98;
@@ -709,85 +710,85 @@ pub fn paint_seasonal_background(ctx: &egui::Context, theme: SeasonalTheme, elap
     }
 }
 
-trait ArrayLen {
-    fn count_len(&self) -> usize;
-}
-
-impl<T, const N: usize> ArrayLen for [T; N] {
-    fn count_len(&self) -> usize {
-        N
-    }
-}
-
+/// Outer glass card with a single subtle specular rim and unified corner radius.
 pub fn glass_card_frame(palette: &Palette, glow: Color32) -> Frame {
     Frame::new()
         .fill(palette.card_bg)
-        .stroke(Stroke::new(1.0_f32, with_alpha(glow, 68)))
-        .corner_radius(CornerRadius::same(14))
+        .stroke(Stroke::new(0.75_f32, with_alpha(glow, 62)))
+        .corner_radius(CornerRadius::same(CORNER_RADIUS))
         .inner_margin(Margin::same(14))
         .shadow(Shadow {
-            offset: [0, 6],
-            blur: 16,
+            offset: [0, 4],
+            blur: 14,
             spread: 0,
-            color: Color32::from_rgba_unmultiplied(0, 0, 0, 82),
+            color: Color32::from_rgba_unmultiplied(0, 0, 0, 68),
         })
 }
 
-pub fn card_frame(palette: &Palette) -> Frame {
-    glass_card_frame(palette, Color32::WHITE)
+/// Borderless inner container for use inside glass cards (prevents borders-within-borders).
+pub fn inset_frame(fill: Color32) -> Frame {
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(CORNER_RADIUS))
+        .inner_margin(Margin::same(10))
 }
 
 pub fn sidebar_frame(palette: &Palette) -> Frame {
     Frame::new()
         .fill(palette.sidebar_bg)
-        .stroke(Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 26)))
+        .stroke(Stroke::NONE)
         .inner_margin(Margin::same(10))
 }
 
-pub fn tinted_banner_frame(fill: Color32, border: Color32) -> Frame {
+pub fn tinted_banner_frame(fill: Color32) -> Frame {
     Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(12, 8))
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(CORNER_RADIUS))
+        .inner_margin(Margin::symmetric(12, 9))
 }
 
 pub fn paint_accent_strip(ui: &mut Ui, theme: SeasonalTheme, elapsed_secs: f64) {
     let colors = theme.strip_colors();
     let t = elapsed_secs as f32;
-    let total_w = 7.0 * 6.0 + 6.0 * 9.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, 12.0), egui::Sense::hover());
+    let total_w = 7.0 * 15.0 + 5.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, 20.0), egui::Sense::hover());
     let painter = ui.painter();
     let y = rect.center().y;
     for (idx, color) in colors.iter().enumerate() {
-        let pulse = 0.55 + 0.45 * (t * 2.2 + idx as f32 * 0.9).sin();
-        let x = rect.left() + 3.0 + idx as f32 * 15.0;
+        let pulse = 0.52 + 0.48 * (t * 2.2 + idx as f32 * 0.9).sin();
+        let x = rect.left() + 10.0 + idx as f32 * 15.0;
         let center = Pos2::new(x, y);
-        let halo_a = (pulse * 0.35 * 255.0).clamp(0.0, 255.0) as u8;
-        let core_a = (pulse * 255.0).clamp(0.0, 255.0) as u8;
-        painter.circle_filled(center, 6.5, with_alpha(*color, halo_a));
+        draw_smooth_radial_orb(painter, center, 10.0, *color, 0.65 * pulse, 16);
+        let core_a = ((0.75 + 0.25 * pulse) * 255.0).clamp(0.0, 255.0) as u8;
         painter.circle_filled(center, 3.0, with_alpha(*color, core_a));
     }
 }
 
+/// Borderless tinted badge with unified corner radius and crisp light label text.
 pub fn glass_badge(ui: &mut Ui, text: &str, color: Color32) {
     Frame::new()
-        .fill(with_alpha(color, 38))
-        .stroke(Stroke::new(1.0_f32, with_alpha(color, 130)))
-        .corner_radius(CornerRadius::same(255))
-        .inner_margin(Margin::symmetric(9, 3))
+        .fill(with_alpha(color, 46))
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(CORNER_RADIUS))
+        .inner_margin(Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.spacing_mut().item_spacing.x = 6.0;
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
-                ui.painter()
-                    .circle_filled(rect.center(), 4.5, with_alpha(color, 65));
-                ui.painter().circle_filled(rect.center(), 3.0, color);
-                ui.label(RichText::new(text).size(11.5).strong().color(color));
+                ui.painter().circle_filled(rect.center(), 3.2, color);
+                ui.label(
+                    RichText::new(text)
+                        .size(11.5)
+                        .strong()
+                        .color(Color32::from_rgb(242, 246, 252)),
+                );
             });
         });
 }
 
+/// Borderless metric tile with unified corner radius and readable contrast.
 pub fn metric_tile(
     ui: &mut Ui,
     palette: &Palette,
@@ -797,9 +798,9 @@ pub fn metric_tile(
     color: Color32,
 ) {
     Frame::new()
-        .fill(with_alpha(color, 30))
-        .stroke(Stroke::new(1.0_f32, with_alpha(color, 105)))
-        .corner_radius(CornerRadius::same(12))
+        .fill(with_alpha(color, 34))
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(CORNER_RADIUS))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -809,12 +810,13 @@ pub fn metric_tile(
         });
 }
 
+/// Borderless status pill with unified corner radius.
 pub fn pill_badge(ui: &mut Ui, text: &str, fill: Color32, text_color: Color32) {
     Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0_f32, with_alpha(text_color, 55)))
-        .corner_radius(CornerRadius::same(255))
-        .inner_margin(Margin::symmetric(8, 3))
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(CORNER_RADIUS))
+        .inner_margin(Margin::symmetric(9, 4))
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(11.0).strong().color(text_color));
         });
@@ -886,19 +888,22 @@ mod tests {
     }
 
     #[test]
-    fn theme_selection_round_trips() {
-        for sel in [
-            ThemeSelection::Auto,
-            ThemeSelection::Spring,
-            ThemeSelection::Summer,
-            ThemeSelection::Autumn,
-            ThemeSelection::Winter,
-            ThemeSelection::Halloween,
-            ThemeSelection::Christmas,
-            ThemeSelection::Easter,
-        ] {
-            assert_eq!(ThemeSelection::from_id(sel.id()), sel);
-        }
-        assert_eq!(ThemeSelection::from_id("unknown"), ThemeSelection::Auto);
+    fn contrasting_text_picks_readable_ink() {
+        assert_eq!(
+            contrasting_text(Color32::from_rgb(255, 255, 255)),
+            Color32::from_rgb(11, 15, 21)
+        );
+        assert_eq!(
+            contrasting_text(SeasonalTheme::Summer.primary()),
+            Color32::from_rgb(11, 15, 21)
+        );
+        assert_eq!(
+            contrasting_text(Color32::from_rgb(15, 20, 30)),
+            Color32::WHITE
+        );
+        assert_eq!(
+            contrasting_text(SeasonalTheme::Christmas.secondary()),
+            Color32::WHITE
+        );
     }
 }
