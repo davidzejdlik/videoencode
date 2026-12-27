@@ -1,5 +1,13 @@
 # videoencode
 
+<p align="center">
+  <a href="assets/media/videoencode-preview.mp4">
+    <img src="assets/media/videoencode-preview.webp" alt="VideoEncode v1.1.1 — 15s Release Preview" width="840" />
+  </a>
+  <br />
+  <em>Click for full <a href="assets/media/videoencode-preview.mp4">1080p60 video with audio</a></em>
+</p>
+
 Fast native Rust core engine, CLI (`videoencode`), cross-platform Windows & Linux desktop GUI (`videoencode-gui`), and native macOS SwiftUI app (`macos-app/`) for packing arbitrary binary files into video and audio streams:
 
 1. **Raw lossless maximum-bitrate mode** (`.nut` / `.mkv`) — packs bytes into raw/FFV1 video + uncompressed PCM audio for 100% bit-exact local storage.
