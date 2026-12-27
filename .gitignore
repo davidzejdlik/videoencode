@@ -4,6 +4,7 @@ skola.tar.xz
 *.nut
 *.mkv
 *.mp4
+!assets/media/videoencode-preview.mp4
 *.mov
 *.key
 *.AppImage
