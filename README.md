@@ -1,14 +1,14 @@
 # videoencode
 
-Fast native Rust core engine, CLI (`videoencode`), cross-platform Windows & Linux desktop GUI (`videoencode-gui`), and native macOS SwiftUI app (`macos-app/`) for packing arbitrary binary files into video and audio streams:
-
 <p align="center">
   <a href="assets/media/videoencode-preview.mp4">
-    <img src="assets/media/videoencode-preview-poster.png" alt="VideoEncode v1.1.1 — 15s Release Preview" width="840" />
+    <img src="assets/media/videoencode-preview.webp" alt="VideoEncode v1.1.1 — 15s Release Preview" width="840" />
   </a>
   <br />
-  <em>▶ <a href="assets/media/videoencode-preview.mp4">Watch the 15-second release preview (1080p60, H.264)</a></em>
+  <em>Click for full <a href="assets/media/videoencode-preview.mp4">1080p60 video with audio</a></em>
 </p>
+
+Fast native Rust core engine, CLI (`videoencode`), cross-platform Windows & Linux desktop GUI (`videoencode-gui`), and native macOS SwiftUI app (`macos-app/`) for packing arbitrary binary files into video and audio streams:
 
 1. **Raw lossless maximum-bitrate mode** (`.nut` / `.mkv`) — packs bytes into raw/FFV1 video + uncompressed PCM audio for 100% bit-exact local storage.
 2. **YouTube-resilient mode** (`.mp4`) — packs bytes into luma-only macroblocks with byte-interleaved Reed-Solomon FEC, CRC32 per frame, deduplication, and silent AAC audio to survive YouTube's lossy H.264/VP9/AV1 re-encoding, chroma subsampling, metadata stripping, frame drops/duplicates, and even 360p downscaling. Supports direct decoding and inspection from YouTube URLs via `yt-dlp`.
